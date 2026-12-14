@@ -404,10 +404,10 @@ export function LiveRoomView({
 
       {/* Main Split Stage */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* LEFT 7 COLS: Product, Countdown, Reactions, Show Queue */}
+        {/* LEFT 7 COLS: Product, Countdown, Reactions */}
         <div className="space-y-4 lg:col-span-7">
           <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#121215]">
-            <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E0E11]">
+            <div className="relative aspect-[4/4] w-full overflow-hidden bg-[#0E0E11] sm:aspect-[16/10]">
               <img
                 src={lot.imageUrl}
                 alt={lot.title}
@@ -553,8 +553,8 @@ export function LiveRoomView({
             </div>
           </div>
 
-          {/* Multi-Lot Show Queue ("Up Next") */}
-          <div className="rounded-xl border border-white/[0.08] bg-[#121215] p-4">
+          {/* Desktop Show Queue stays beneath Hero on wide screens; hidden on mobile so Bid CTA stays above the fold */}
+          <div className="hidden rounded-xl border border-white/[0.08] bg-[#121215] p-4 lg:block">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                 Show Lineup · Your balance carries forward across all lots
@@ -1120,6 +1120,58 @@ export function LiveRoomView({
               )}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Mobile Show Queue sits cleanly below Bid controls so phone buyers see Bid button immediately */}
+      <div className="rounded-xl border border-white/[0.08] bg-[#121215] p-4 lg:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Up Next in Show ({lots.filter((l) => l.status === "SETTLED").length}/{lots.length} sold)
+          </div>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2.5">
+          {lots.map((item, idx) => {
+            const isSelected = item.id === lot.id;
+            const isOnStage = item.id === room.activeLotId;
+            return (
+              <button
+                key={`mob-${item.id}`}
+                type="button"
+                onClick={() => onSelectLot(item.id)}
+                className={`btn-press flex flex-col overflow-hidden rounded-lg border text-left transition ${
+                  isSelected
+                    ? "border-emerald-500 bg-emerald-500/10"
+                    : "border-white/[0.08] bg-[#0A0A0B]"
+                }`}
+              >
+                <div className="relative h-14 w-full bg-zinc-900">
+                  <img
+                    src={item.imageUrl}
+                    alt={item.title}
+                    className="h-full w-full object-cover opacity-85"
+                  />
+                  <span
+                    className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                      item.status === "SETTLED"
+                        ? "bg-zinc-900/90 text-zinc-300"
+                        : isOnStage
+                          ? "bg-emerald-500 text-[#0A0A0B]"
+                          : "bg-black/75 text-zinc-200"
+                    }`}
+                  >
+                    {item.status === "SETTLED" ? "SOLD" : isOnStage ? "ON STAGE" : `LOT ${idx + 1}`}
+                  </span>
+                </div>
+                <div className="p-2">
+                  <div className="truncate text-xs font-medium text-white">{item.title}</div>
+                  <div className="mt-0.5 font-mono text-[11px] text-emerald-400">
+                    ${item.bids.some((b) => b.status !== "REFUSED") ? item.currentPriceDisplay : item.startPriceDisplay}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

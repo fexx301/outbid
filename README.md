@@ -4,9 +4,10 @@
 
 - **Live Hosted Demo (CKB Pudge Testnet · Fiber `v0.10.1`):** **[https://outbid-fiber.fly.dev](https://outbid-fiber.fly.dev)**
 - **Shareable Multiplayer Show Room:** **[https://outbid-fiber.fly.dev/drop/7K2P](https://outbid-fiber.fly.dev/drop/7K2P)**
-- **Pudge Testnet xUDT (`RUSD` test asset) Mint & Funding TX:** [0x7c696a3f…49d274d0](https://pudge.explorer.nervos.org/transaction/0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0)
+- **Pudge Testnet xUDT (`RUSD` test asset) Mint & Funding TXs:** [0x7c696a3f…49d274d0](https://pudge.explorer.nervos.org/transaction/0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0) · [0xd4489185…bb86f1ae](https://pudge.explorer.nervos.org/transaction/0xd44891857b75fbd4fdcd4fbb8aea15bba482c4d4def8bee4b6b4ac25bb86f1ae)
 - **Dual-Funded Channel A (`Seat 1 · 25.00 ↔ 15.00 RUSD`):** [0x9ec2e652…4cbe6f9a](https://pudge.explorer.nervos.org/transaction/0x9ec2e65256a29c6a2fdd1f26ad6ac5ebf7ff0612235c15607a42ce864cbe6f9a)
 - **Dual-Funded Channel B (`Seat 2 · 25.00 ↔ 15.00 RUSD`):** [0x6f4a0625…466133a5](https://pudge.explorer.nervos.org/transaction/0x6f4a062551ed7ef575848d9758185ef8524443d48761598a3a61231c466133a5)
+- **Dual-Funded Channel C (`Seat 3 · 25.00 ↔ 15.00 RUSD`):** [0x53e89c42…cde982a7](https://pudge.explorer.nervos.org/transaction/0x53e89c42c786c4993a1a7f22b1c11a2dc08d300aa13c5c5fbd26d2a7cde982a7)
 
 ---
 
