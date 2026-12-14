@@ -5,10 +5,14 @@ import type {
   BidderRole,
   BidRecord,
   ClaimPass,
+  ExternalPendingBid,
+  FulfillmentRecord,
+  IncentiveMode,
   PaymentRail,
   RebateEntry,
   RefusalCode,
   RefusalResult,
+  ShowMetrics,
 } from "../types.js";
 import {
   classifyRebateTarget,
@@ -23,6 +27,7 @@ import type { FiberCluster } from "../fiber/channels.js";
 import {
   buildLotFromSeed,
   INITIAL_LOT_SEEDS,
+  resolveIncentiveMode,
   type LotSeedInput,
 } from "../lots/catalog.js";
 import {
@@ -45,20 +50,27 @@ export function computeMinimumNextBid(lot: {
 }
 
 /**
- * Computes Bid-to-Earn rebate strictly as a fraction of the real bid increment.
- * Because self-outbidding increases binding Hold Invoice liability by +increment
- * while returning only (rebateBps / 10_000) * increment, wash-bidding strictly
- * loses (1 - rebateBps/10_000) * increment > 0 on every jump.
+ * Computes Bid-to-Earn rebate strictly as a fraction of the real bid increment,
+ * optionally capped by the seller's remaining max rebate budget.
+ * Note: this proves the local single-party arithmetic property (self-outbidding
+ * increases binding Hold Invoice liability by +increment while returning at most
+ * (rebateBps / 10_000) * increment < increment).
  */
 export function computeOutbidRebate(
   incrementUnits: bigint,
-  rebateBps: number
+  rebateBps: number,
+  remainingBudgetUnits?: bigint | null
 ): bigint {
   if (incrementUnits <= 0n || rebateBps <= 0) return 0n;
   if (rebateBps >= 10_000) {
-    throw new Error("rebateBps must be strictly below 10000 to prevent wash-bid profit");
+    throw new Error("rebateBps must be strictly below 10000 to prevent single-party wash profit");
   }
-  return (incrementUnits * BigInt(rebateBps)) / 10_000n;
+  const raw = (incrementUnits * BigInt(rebateBps)) / 10_000n;
+  if (remainingBudgetUnits !== undefined && remainingBudgetUnits !== null) {
+    if (remainingBudgetUnits <= 0n) return 0n;
+    return raw < remainingBudgetUnits ? raw : remainingBudgetUnits;
+  }
+  return raw;
 }
 
 export function computePopcornEndsAt(opts: {
@@ -100,6 +112,7 @@ export interface PlaceBidInput {
   amountUsd: number;
   rail?: PaymentRail;
   bidderLabel?: string;
+  sessionId?: string;
 }
 
 export type EngineChangeListener = (eventType: string, payload?: unknown) => void;
@@ -108,6 +121,8 @@ export interface AuctionEngineOptions {
   stateFilePath?: string | null;
 }
 
+const MAX_CONCURRENT_EXTERNAL_INVOICES_PER_LOT = 8;
+
 export class AuctionEngine {
   private readonly cluster: FiberCluster;
   private readonly stateFilePath: string | null;
@@ -115,7 +130,8 @@ export class AuctionEngine {
   // Preimages stay strictly server-side until hammer strike (settle_invoice)
   private readonly preimages = new Map<string, string>();
   private readonly lotMutexes = new Map<string, Promise<void>>();
-  private readonly externalPollers = new Map<string, NodeJS.Timeout>();
+  // Keyed by paymentHash so multiple external Fiber wallets can bid concurrently on the same lot!
+  private readonly externalPollers = new Map<string, { lotId: string; handle: NodeJS.Timeout }>();
   private readonly lastRefusals: RefusalResult[] = [];
   private readonly listeners = new Set<EngineChangeListener>();
   private tickHandle: NodeJS.Timeout | null = null;
@@ -174,7 +190,7 @@ export class AuctionEngine {
     }
   }
 
-  startClock(): void {
+  startClock(onTick?: (nowMs: number) => void): void {
     if (this.tickHandle) return;
     this.tickHandle = setInterval(() => {
       const now = Date.now();
@@ -185,6 +201,7 @@ export class AuctionEngine {
           });
         }
       }
+      if (onTick) onTick(now);
     }, 250);
   }
 
@@ -193,8 +210,8 @@ export class AuctionEngine {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
     }
-    for (const handle of this.externalPollers.values()) {
-      clearInterval(handle);
+    for (const entry of this.externalPollers.values()) {
+      clearInterval(entry.handle);
     }
     this.externalPollers.clear();
     this.flushState();
@@ -209,7 +226,8 @@ export class AuctionEngine {
     if (
       eventType === "lot_created" ||
       eventType === "lot_settled" ||
-      eventType === "lot_reset"
+      eventType === "lot_reset" ||
+      eventType === "fulfillment_updated"
     ) {
       this.flushState();
     } else {
@@ -228,8 +246,134 @@ export class AuctionEngine {
     return lot;
   }
 
+  getNextLiveLotId(afterLotId: string): string | null {
+    const all = this.getLots();
+    const idx = all.findIndex((l) => l.id === afterLotId);
+    if (idx >= 0) {
+      for (let i = idx + 1; i < all.length; i++) {
+        if (all[i].status === "LIVE") return all[i].id;
+      }
+    }
+    const anyLive = all.find((l) => l.status === "LIVE" && l.id !== afterLotId);
+    return anyLive ? anyLive.id : null;
+  }
+
+  getProtectedLeadingRoles(): Set<BidderRole> {
+    const set = new Set<BidderRole>();
+    for (const lot of this.lots.values()) {
+      if (lot.status !== "LIVE" || !lot.currentLeaderBidId) continue;
+      const leader = lot.bids.find((b) => b.id === lot.currentLeaderBidId);
+      if (leader && leader.bidderRole !== "external") {
+        set.add(leader.bidderRole);
+      }
+    }
+    return set;
+  }
+
   getRefusals(): RefusalResult[] {
     return this.lastRefusals.slice(0, 12);
+  }
+
+  getShowMetrics(): ShowMetrics {
+    const dec = this.cluster.config.udtDecimals;
+    const lots = this.getLots();
+    let lotsSold = 0;
+    let lotsLive = 0;
+    let totalFundedBids = 0;
+    let grossSalesUnits = 0n;
+    let rebatesDistributedUnits = 0n;
+    let ordersPaid = 0;
+    let ordersDispatched = 0;
+    let ordersCompleted = 0;
+
+    const bidderBidCounts = new Map<string, number>();
+    const unlockLatencies: number[] = [];
+    const earnedByRole: Record<BidderRole, bigint> = {
+      bidder_a: 0n,
+      bidder_b: 0n,
+      bidder_c: 0n,
+    };
+
+    for (const lot of lots) {
+      if (lot.status === "SETTLED") {
+        lotsSold++;
+        if (lot.claimPass) {
+          grossSalesUnits += BigInt(lot.claimPass.winningAmountUnits);
+        }
+        if (lot.fulfillment) {
+          ordersPaid++;
+          if (
+            lot.fulfillment.status === "READY_OR_SHIPPED" ||
+            lot.fulfillment.status === "COMPLETED"
+          ) {
+            ordersDispatched++;
+          }
+          if (lot.fulfillment.status === "COMPLETED") {
+            ordersCompleted++;
+          }
+        }
+      } else {
+        lotsLive++;
+      }
+
+      for (const bid of lot.bids) {
+        if (bid.status === "REFUSED") continue;
+        totalFundedBids++;
+        const bidderKey = bid.sessionId ?? `${bid.bidderRole}:${bid.bidderLabel}`;
+        bidderBidCounts.set(bidderKey, (bidderBidCounts.get(bidderKey) ?? 0) + 1);
+        if (typeof bid.cancelLatencyMs === "number" && bid.cancelLatencyMs > 0) {
+          unlockLatencies.push(bid.cancelLatencyMs);
+        }
+      }
+
+      for (const reb of lot.rebates) {
+        if (reb.status === "PAID") {
+          const u = BigInt(reb.amountUnits);
+          rebatesDistributedUnits += u;
+          if (reb.bidderRole !== "external") {
+            earnedByRole[reb.bidderRole] += u;
+          }
+        }
+      }
+    }
+
+    let repeatBidders = 0;
+    for (const count of bidderBidCounts.values()) {
+      if (count >= 2) repeatBidders++;
+    }
+
+    const sellerNetUnits =
+      grossSalesUnits > rebatesDistributedUnits
+        ? grossSalesUnits - rebatesDistributedUnits
+        : 0n;
+    const avgUnlock =
+      unlockLatencies.length > 0
+        ? Math.round(
+            (unlockLatencies.reduce((a, b) => a + b, 0) / unlockLatencies.length) * 10
+          ) / 10
+        : null;
+
+    return {
+      lotsListed: lots.length,
+      lotsSold,
+      lotsLive,
+      uniqueBidders: bidderBidCounts.size,
+      repeatBidders,
+      totalFundedBids,
+      grossSalesDisplay: formatUnits(grossSalesUnits, dec),
+      rebatesDistributedDisplay: formatUnits(rebatesDistributedUnits, dec),
+      sellerNetProceedsDisplay: formatUnits(sellerNetUnits, dec),
+      unpaidWinningBids: 0,
+      ordersPaid,
+      ordersDispatched,
+      ordersCompleted,
+      averageUnlockMs: avgUnlock,
+      earnedRebatesByRole: {
+        bidder_a: formatUnits(earnedByRole.bidder_a, dec),
+        bidder_b: formatUnits(earnedByRole.bidder_b, dec),
+        bidder_c: formatUnits(earnedByRole.bidder_c, dec),
+      },
+    };
   }
 
   createLot(input: Omit<LotSeedInput, "id" | "imageUrl"> & { imageUrl?: string }): AuctionLot {
@@ -251,6 +395,42 @@ export class AuctionEngine {
     );
     this.lots.set(lot.id, lot);
     this.emit("lot_created", { lotId: lot.id });
+    return lot;
+  }
+
+  updateLotIncentives(
+    lotId: string,
+    opts: {
+      incentiveMode?: IncentiveMode;
+      rebateBps?: number;
+      maxRebateBudgetUsd?: number | null;
+    }
+  ): AuctionLot {
+    const lot = this.getLot(lotId);
+    if (lot.status !== "LIVE") {
+      throw new Error("Cannot edit incentives after a lot has settled");
+    }
+    const validBids = lot.bids.filter((b) => b.status !== "REFUSED");
+    if (validBids.length > 0) {
+      throw new Error("Incentive terms are locked once the first bid is placed");
+    }
+    const resolved = resolveIncentiveMode(opts.incentiveMode, opts.rebateBps);
+    lot.incentiveMode = resolved.mode;
+    lot.rebateBps = resolved.bps;
+    const dec = this.cluster.config.udtDecimals;
+    if (
+      typeof opts.maxRebateBudgetUsd === "number" &&
+      Number.isFinite(opts.maxRebateBudgetUsd) &&
+      opts.maxRebateBudgetUsd > 0
+    ) {
+      const cap = parseUsdToUnits(opts.maxRebateBudgetUsd, dec);
+      lot.maxRebateBudgetUnits = cap.toString();
+      lot.maxRebateBudgetDisplay = formatUnits(cap, dec);
+    } else if (opts.maxRebateBudgetUsd === null || opts.maxRebateBudgetUsd === 0) {
+      lot.maxRebateBudgetUnits = null;
+      lot.maxRebateBudgetDisplay = null;
+    }
+    this.emit("lot_updated", { lotId });
     return lot;
   }
 
@@ -276,6 +456,13 @@ export class AuctionEngine {
     }
   }
 
+  private computeRemainingRebateBudget(lot: AuctionLot): bigint | null {
+    if (!lot.maxRebateBudgetUnits) return null;
+    const cap = BigInt(lot.maxRebateBudgetUnits);
+    const used = BigInt(lot.totalLockedRebatesUnits);
+    return cap > used ? cap - used : 0n;
+  }
+
   /**
    * Core Outbid Lock-Before-Cancel flow on real fnn v0.10.1 UDT channels:
    * 1. Validate increment floor before touching Fiber.
@@ -284,8 +471,8 @@ export class AuctionEngine {
    * 4. Wait until seller get_invoice === "Received" (cryptographically locked!).
    * 5. Inside per-lot CAS lock:
    *    - If beaten concurrently, immediately cancel_invoice on new bid (CONCURRENT_BID_SUPERSEDED).
-   *    - Otherwise promote new bid, fire cancel_invoice on prior leader (~17ms release!),
-   *      accrue 15% outbid rebate, and apply 10s Popcorn Anti-Snipe clock.
+   *    - Otherwise promote new bid, fire cancel_invoice on prior leader,
+   *      accrue seller-configured outbid rebate (respecting budget cap), and apply 10s Popcorn clock.
    */
   async placeManagedBid(input: PlaceBidInput): Promise<{
     bid: BidRecord;
@@ -293,6 +480,10 @@ export class AuctionEngine {
     outbidRebate?: RebateEntry;
     popcornExtended: boolean;
   }> {
+    if (typeof this.cluster.hasBidder === "function" && !this.cluster.hasBidder(input.bidderRole)) {
+      throw new Error(`Bidder node ${input.bidderRole} is not active on this cluster`);
+    }
+
     const dec = this.cluster.config.udtDecimals;
     const amountUnits = parseUsdToUnits(input.amountUsd, dec);
     const rail: PaymentRail = input.rail ?? "FIBER_RUSD";
@@ -323,17 +514,15 @@ export class AuctionEngine {
       );
     }
 
-    // Mint a Hold Invoice on Seller node BEFORE acquiring lot lock so concurrent bidders can truly race on-wire
     const { paymentPreimage, paymentHash } = generateHoldSecret();
     this.preimages.set(paymentHash, paymentPreimage);
 
     const bidderLabel =
-      input.bidderLabel ?? this.cluster.config.nodes[input.bidderRole].label;
+      input.bidderLabel?.trim() ||
+      (typeof this.cluster.getNodeLabel === "function"
+        ? this.cluster.getNodeLabel(input.bidderRole)
+        : input.bidderRole);
     const amountDisplay = formatUnits(amountUnits, dec);
-    const cchQuoteNote =
-      rail === "BTC_LN_CCH_SIM"
-        ? `SIMULATED BTC-LN CCH QUOTE (~${Math.round(input.amountUsd * 1042)} sats) · SETTLED VIA LIVE FIBER UDT HTLC`
-        : undefined;
 
     const tStart = performance.now();
     const { result: holdInv } = await this.cluster.clients.seller.newHoldInvoice({
@@ -343,7 +532,6 @@ export class AuctionEngine {
       udtTypeScript: this.cluster.config.udtTypeScript,
     });
 
-    // Execute real off-chain UDT HTLC lock from Bidder node -> Seller node
     const bidderClient = this.cluster.clients[input.bidderRole];
     try {
       await bidderClient.sendPayment({
@@ -354,11 +542,10 @@ export class AuctionEngine {
           bidder: input.bidderRole,
           rail,
         }),
-        summary: `Lock Bid $${amountDisplay} ${this.cluster.config.udtSymbol} (${input.bidderRole})`,
+        summary: `Lock Bid $${amountDisplay} ${this.cluster.config.udtSymbol} (${bidderLabel})`,
       });
       await this.cluster.clients.seller.waitInvoiceStatus(paymentHash, "Received", 8000, 10);
     } catch (err) {
-      // Clean up open invoice if bidder had insufficient spendable balance or routing failed
       await this.cluster.clients.seller
         .cancelInvoice(paymentHash, "LOCK_FAILED_CLEANUP")
         .catch(() => {});
@@ -377,7 +564,6 @@ export class AuctionEngine {
         minIncrementUnits: BigInt(lot.minIncrementUnits),
       });
 
-      // Concurrent race guard: if another bidder locked >= our bid while in flight, cancel ours immediately!
       if (lot.status !== "LIVE" || amountUnits < minRequired) {
         const tCancel = performance.now();
         await this.cluster.clients.seller.cancelInvoice(
@@ -393,12 +579,12 @@ export class AuctionEngine {
           lotId: lot.id,
           bidderRole: input.bidderRole,
           bidderLabel,
+          sessionId: input.sessionId,
           amountUnits: amountUnits.toString(),
           amountDisplay,
           incrementUnits: "0",
           incrementDisplay: "0.00",
           rail,
-          cchQuoteNote,
           paymentHash,
           invoiceAddress: holdInv.invoice_address,
           status: "REFUSED",
@@ -423,7 +609,6 @@ export class AuctionEngine {
         );
       }
 
-      // Promote new leader & atomically cancel previous leader's Hold Invoice!
       const prevLeader = lot.currentLeaderBidId
         ? lot.bids.find((b) => b.id === lot.currentLeaderBidId)
         : undefined;
@@ -448,7 +633,8 @@ export class AuctionEngine {
         prevLeader.status = "OUTBID_RELEASED";
         this.preimages.delete(prevLeader.paymentHash);
 
-        const rebateUnits = computeOutbidRebate(incrementUnits, lot.rebateBps);
+        const remainingBudget = this.computeRemainingRebateBudget(lot);
+        const rebateUnits = computeOutbidRebate(incrementUnits, lot.rebateBps, remainingBudget);
         if (rebateUnits > 0n) {
           prevLeader.rebateAccruedUnits = (
             BigInt(prevLeader.rebateAccruedUnits) + rebateUnits
@@ -481,12 +667,12 @@ export class AuctionEngine {
         lotId: lot.id,
         bidderRole: input.bidderRole,
         bidderLabel,
+        sessionId: input.sessionId,
         amountUnits: amountUnits.toString(),
         amountDisplay,
         incrementUnits: incrementUnits.toString(),
         incrementDisplay: formatUnits(incrementUnits, dec),
         rail,
-        cchQuoteNote,
         paymentHash,
         invoiceAddress: holdInv.invoice_address,
         status: "LOCKED",
@@ -529,15 +715,15 @@ export class AuctionEngine {
   }
 
   /**
-   * Mints a real Fiber Hold Invoice QR for an external Fiber wallet / @nervosnetwork/fiber-js
-   * user to pay directly. Polls seller.get_invoice until Received, then promotes it identically.
+   * Mints a real Fiber Hold Invoice QR for an external Fiber wallet.
+   * Supports multiple concurrent unpaid external invoices per lot without replacing existing ones.
    */
   async createExternalHoldBid(opts: {
     lotId: string;
     amountUsd: number;
     bidderLabel?: string;
     rebateTarget?: string;
-  }): Promise<AuctionLot> {
+  }): Promise<{ lot: AuctionLot; pendingBid: ExternalPendingBid }> {
     const lot = this.getLot(opts.lotId);
     if (lot.status !== "LIVE") {
       throw new Error(`Lot ${lot.id} is ${lot.status}`);
@@ -553,13 +739,16 @@ export class AuctionEngine {
       );
     }
 
-    // Cancel any existing un-paid external invoice on this lot
-    if (lot.externalPendingBid) {
-      this.stopExternalPoller(lot.id);
-      await this.cluster.clients.seller
-        .cancelInvoice(lot.externalPendingBid.paymentHash, "REPLACED_EXTERNAL_INVOICE")
-        .catch(() => {});
-      this.preimages.delete(lot.externalPendingBid.paymentHash);
+    // Evict only the oldest unpaid invoice if > 8 concurrent external QRs exist on one lot
+    while (lot.externalPendingBids.length >= MAX_CONCURRENT_EXTERNAL_INVOICES_PER_LOT) {
+      const oldest = lot.externalPendingBids.pop();
+      if (oldest) {
+        this.stopExternalPollerByHash(oldest.paymentHash);
+        await this.cluster.clients.seller
+          .cancelInvoice(oldest.paymentHash, "EXTERNAL_QUEUE_TRIM")
+          .catch(() => {});
+        this.preimages.delete(oldest.paymentHash);
+      }
     }
 
     const { paymentPreimage, paymentHash } = generateHoldSecret();
@@ -579,7 +768,7 @@ export class AuctionEngine {
       color: { dark: "#FAFAFA", light: "#141416" },
     });
 
-    lot.externalPendingBid = {
+    const pendingBid: ExternalPendingBid = {
       lotId: lot.id,
       bidderLabel: label,
       amountUnits: amountUnits.toString(),
@@ -592,18 +781,23 @@ export class AuctionEngine {
       createdAt: new Date().toISOString(),
     };
 
+    lot.externalPendingBids.unshift(pendingBid);
+    lot.externalPendingBid = lot.externalPendingBids[0] ?? null;
+
     const tCreated = performance.now();
-    const poller = setInterval(() => {
+    const handle = setInterval(() => {
       void (async () => {
         try {
           const check = await this.cluster.clients.seller.getInvoice(paymentHash, true);
           if (check.status === "Received") {
-            this.stopExternalPoller(lot.id);
+            this.stopExternalPollerByHash(paymentHash);
             await this.promoteExternalBid(lot.id, paymentHash, Math.round(performance.now() - tCreated));
           } else if (check.status === "Cancelled" || check.status === "Expired") {
-            this.stopExternalPoller(lot.id);
-            if (lot.externalPendingBid?.paymentHash === paymentHash) {
-              lot.externalPendingBid = null;
+            this.stopExternalPollerByHash(paymentHash);
+            const idx = lot.externalPendingBids.findIndex((p) => p.paymentHash === paymentHash);
+            if (idx >= 0) {
+              lot.externalPendingBids.splice(idx, 1);
+              lot.externalPendingBid = lot.externalPendingBids[0] ?? null;
               this.emit("lot_updated", { lotId: lot.id });
             }
           }
@@ -612,17 +806,26 @@ export class AuctionEngine {
         }
       })();
     }, 350);
-    this.externalPollers.set(lot.id, poller);
+    this.externalPollers.set(paymentHash, { lotId: lot.id, handle });
 
     this.emit("lot_updated", { lotId: lot.id });
-    return lot;
+    return { lot, pendingBid };
   }
 
-  private stopExternalPoller(lotId: string): void {
-    const existing = this.externalPollers.get(lotId);
+  private stopExternalPollerByHash(paymentHash: string): void {
+    const existing = this.externalPollers.get(paymentHash);
     if (existing) {
-      clearInterval(existing);
-      this.externalPollers.delete(lotId);
+      clearInterval(existing.handle);
+      this.externalPollers.delete(paymentHash);
+    }
+  }
+
+  private stopAllExternalPollersForLot(lotId: string): void {
+    for (const [hash, entry] of this.externalPollers.entries()) {
+      if (entry.lotId === lotId) {
+        clearInterval(entry.handle);
+        this.externalPollers.delete(hash);
+      }
     }
   }
 
@@ -633,9 +836,10 @@ export class AuctionEngine {
   ): Promise<void> {
     await this.withLotLock(lotId, async () => {
       const lot = this.getLot(lotId);
-      const pending = lot.externalPendingBid;
-      if (!pending || pending.paymentHash !== paymentHash) return;
-      lot.externalPendingBid = null;
+      const idx = lot.externalPendingBids.findIndex((p) => p.paymentHash === paymentHash);
+      if (idx < 0) return;
+      const [pending] = lot.externalPendingBids.splice(idx, 1);
+      lot.externalPendingBid = lot.externalPendingBids[0] ?? null;
 
       const dec = this.cluster.config.udtDecimals;
       const amountUnits = BigInt(pending.amountUnits);
@@ -673,7 +877,8 @@ export class AuctionEngine {
         prevLeader.status = "OUTBID_RELEASED";
         this.preimages.delete(prevLeader.paymentHash);
 
-        const rebateUnits = computeOutbidRebate(incrementUnits, lot.rebateBps);
+        const remainingBudget = this.computeRemainingRebateBudget(lot);
+        const rebateUnits = computeOutbidRebate(incrementUnits, lot.rebateBps, remainingBudget);
         if (rebateUnits > 0n) {
           prevLeader.rebateAccruedUnits = (
             BigInt(prevLeader.rebateAccruedUnits) + rebateUnits
@@ -739,28 +944,29 @@ export class AuctionEngine {
 
   /**
    * Hammer Strike: reveals winning Hold Invoice preimage via settle_invoice,
-   * verifies preimage returned to payer, streams every accrued Outbid Rebate
-   * over Fiber dual-funded UDT channels, and mints a SHA-256 verifiable Claim Pass.
+   * streams every accrued Outbid Rebate over Fiber dual-funded UDT channels,
+   * mints a Preimage-Verified Claim Pass (with full manifest payload), and
+   * initializes the post-auction Fulfillment / Redemption record.
    */
   async settleLot(lotId: string): Promise<AuctionLot> {
     return this.withLotLock(lotId, async () => {
       const lot = this.getLot(lotId);
       if (lot.status !== "LIVE") return lot;
 
-      this.stopExternalPoller(lot.id);
-      if (lot.externalPendingBid) {
+      this.stopAllExternalPollersForLot(lot.id);
+      for (const pending of lot.externalPendingBids) {
         await this.cluster.clients.seller
-          .cancelInvoice(lot.externalPendingBid.paymentHash, "LOT_SETTLING")
+          .cancelInvoice(pending.paymentHash, "LOT_SETTLING")
           .catch(() => {});
-        this.preimages.delete(lot.externalPendingBid.paymentHash);
-        lot.externalPendingBid = null;
+        this.preimages.delete(pending.paymentHash);
       }
+      lot.externalPendingBids = [];
+      lot.externalPendingBid = null;
 
       const winnerBid = lot.currentLeaderBidId
         ? lot.bids.find((b) => b.id === lot.currentLeaderBidId)
         : undefined;
       if (!winnerBid) {
-        // No bids placed yet: just reset clock cleanly
         lot.endsAt = null;
         this.emit("lot_updated", { lotId });
         return lot;
@@ -795,7 +1001,7 @@ export class AuctionEngine {
       winnerBid.settleLatencyMs = settleLatencyMs;
       this.preimages.delete(winnerBid.paymentHash);
 
-      // Stream instant sub-dollar Outbid Rebates over Fiber UDT channels (managed invoices + external keysend/return-invoice)!
+      // Stream accrued Outbid Rebates over Fiber UDT channels at hammer settlement
       let distributedRebatesUnits = 0n;
       for (const rebate of lot.rebates) {
         if (rebate.status !== "ACCRUED") continue;
@@ -814,7 +1020,7 @@ export class AuctionEngine {
             rebate.payoutMode = "invoice";
             await this.cluster.clients.seller.sendPayment({
               invoice: rebInv.invoice_address,
-              summary: `Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> ${rebate.bidderRole}`,
+              summary: `Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> ${rebate.bidderLabel}`,
             });
           } else {
             const target = classifyRebateTarget(rebate.rebateTarget);
@@ -883,10 +1089,12 @@ export class AuctionEngine {
         lotTitle: lot.title,
         winnerRole: winnerBid.bidderRole,
         winnerLabel: winnerBid.bidderLabel,
+        winnerSessionId: winnerBid.sessionId,
         winningAmountUnits: winningUnits.toString(),
         winningAmountDisplay: winnerBid.amountDisplay,
         paymentHash: winnerBid.paymentHash,
         paymentPreimage: preimage,
+        manifestPayload,
         manifestSha256,
         settledAt: new Date().toISOString(),
         settleLatencyMs,
@@ -895,23 +1103,140 @@ export class AuctionEngine {
         offlineVerifyFormula: `SHA-256(${preimage.slice(0, 14)}...) === ${winnerBid.paymentHash.slice(0, 14)}...`,
       };
 
+      // Deterministic one-time redemption code bound to preimage + lotId
+      const codeDigest = crypto
+        .createHash("sha256")
+        .update(`${preimage}:${lot.id}`)
+        .digest("hex")
+        .toUpperCase();
+      const redemptionCode = `OB-${codeDigest.slice(0, 4)}-${codeDigest.slice(4, 8)}`;
+      const redemptionQrPayload = JSON.stringify({
+        app: "outbid-redeem",
+        lotId: lot.id,
+        code: redemptionCode,
+        paymentHash: winnerBid.paymentHash.slice(0, 18),
+      });
+      const redemptionQrDataUrl = await QRCode.toDataURL(redemptionQrPayload, {
+        margin: 1,
+        width: 200,
+        color: { dark: "#FAFAFA", light: "#0A0A0B" },
+      });
+
+      const fulfillment: FulfillmentRecord =
+        lot.fulfillmentType === "digital"
+          ? {
+              lotId: lot.id,
+              type: "digital",
+              status: "READY_OR_SHIPPED",
+              redemptionCode,
+              redemptionQrDataUrl,
+              digitalAssetTitle:
+                lot.digitalAssetTitle ?? `${lot.title} — Verified Collector Pass`,
+              digitalUnlockCode: `FIBER-${codeDigest.slice(8, 16)}`,
+              dispatchedAt: new Date().toISOString(),
+              trackingOrPickupNote: "Instant digital delivery unlocked by settled Fiber preimage",
+            }
+          : {
+              lotId: lot.id,
+              type: "physical",
+              status: "AWAITING_DETAILS",
+              redemptionCode,
+              redemptionQrDataUrl,
+            };
+
       lot.claimPass = claimPass;
+      lot.fulfillment = fulfillment;
       lot.status = "SETTLED";
-      this.emit("lot_settled", { lotId, claimPass });
+      this.emit("lot_settled", { lotId, claimPass, fulfillment });
       return lot;
     });
   }
 
+  // --- Post-Auction Fulfillment & Redemption Workflow ---
+
+  submitFulfillmentDetails(
+    lotId: string,
+    opts: {
+      deliveryMethod: "shipping" | "pickup";
+      recipientName: string;
+      contactOrAddress: string;
+    }
+  ): AuctionLot {
+    const lot = this.getLot(lotId);
+    if (lot.status !== "SETTLED" || !lot.fulfillment) {
+      throw new Error("Lot is not settled yet");
+    }
+    const name = opts.recipientName?.trim();
+    const contact = opts.contactOrAddress?.trim();
+    if (!name || !contact) {
+      throw new Error("Recipient name and delivery/pickup details are required");
+    }
+    lot.fulfillment.deliveryMethod = opts.deliveryMethod;
+    lot.fulfillment.recipientName = name.slice(0, 80);
+    lot.fulfillment.contactOrAddress = contact.slice(0, 200);
+    lot.fulfillment.submittedAt = new Date().toISOString();
+    if (lot.fulfillment.status === "AWAITING_DETAILS") {
+      lot.fulfillment.status = "DETAILS_SUBMITTED";
+    }
+    this.emit("fulfillment_updated", { lotId });
+    return lot;
+  }
+
+  dispatchFulfillment(lotId: string, note?: string): AuctionLot {
+    const lot = this.getLot(lotId);
+    if (lot.status !== "SETTLED" || !lot.fulfillment) {
+      throw new Error("Lot is not settled yet");
+    }
+    lot.fulfillment.trackingOrPickupNote =
+      note?.trim().slice(0, 140) ||
+      (lot.fulfillment.deliveryMethod === "pickup"
+        ? "Ready for pickup — show your one-time QR code"
+        : "Shipped via tracked courier");
+    lot.fulfillment.dispatchedAt = new Date().toISOString();
+    if (lot.fulfillment.status !== "COMPLETED") {
+      lot.fulfillment.status = "READY_OR_SHIPPED";
+    }
+    this.emit("fulfillment_updated", { lotId });
+    return lot;
+  }
+
+  redeemFulfillmentCode(lotId: string, rawCode: string): AuctionLot {
+    const lot = this.getLot(lotId);
+    if (lot.status !== "SETTLED" || !lot.fulfillment) {
+      throw new Error("Lot is not settled yet");
+    }
+    const normalized = rawCode.trim().toUpperCase();
+    if (normalized !== lot.fulfillment.redemptionCode.toUpperCase()) {
+      throw new Error("Redemption code does not match this lot's settled Claim Pass");
+    }
+    const now = new Date().toISOString();
+    lot.fulfillment.redeemedAt = now;
+    lot.fulfillment.completedAt = now;
+    lot.fulfillment.status = "COMPLETED";
+    this.emit("fulfillment_updated", { lotId });
+    return lot;
+  }
+
+  confirmFulfillmentReceipt(lotId: string): AuctionLot {
+    const lot = this.getLot(lotId);
+    if (lot.status !== "SETTLED" || !lot.fulfillment) {
+      throw new Error("Lot is not settled yet");
+    }
+    lot.fulfillment.completedAt = new Date().toISOString();
+    lot.fulfillment.status = "COMPLETED";
+    this.emit("fulfillment_updated", { lotId });
+    return lot;
+  }
+
   /**
-   * Resets a lot for another clean round (cancelling any open Hold Invoice first)
-   * and optionally rebalances both bidder channels back to 25.00 RUSD via real Fiber payments.
+   * Resets a lot for another clean round (cancelling any open Hold Invoices first)
+   * and optionally rebalances all active bidder channels back to 25.00 RUSD via real Fiber payments.
    */
   async resetLot(lotId: string, rebalance = false): Promise<AuctionLot> {
     return this.withLotLock(lotId, async () => {
       const lot = this.getLot(lotId);
-      this.stopExternalPoller(lot.id);
+      this.stopAllExternalPollersForLot(lot.id);
 
-      // Cancel standing leader Hold Invoice if still LIVE
       if (lot.status === "LIVE" && lot.currentLeaderBidId) {
         const leader = lot.bids.find((b) => b.id === lot.currentLeaderBidId);
         if (leader && leader.status === "LOCKED") {
@@ -926,11 +1251,11 @@ export class AuctionEngine {
           this.preimages.delete(leader.paymentHash);
         }
       }
-      if (lot.externalPendingBid) {
+      for (const pending of lot.externalPendingBids) {
         await this.cluster.clients.seller
-          .cancelInvoice(lot.externalPendingBid.paymentHash, "LOT_RESET")
+          .cancelInvoice(pending.paymentHash, "LOT_RESET")
           .catch(() => {});
-        this.preimages.delete(lot.externalPendingBid.paymentHash);
+        this.preimages.delete(pending.paymentHash);
       }
 
       const dec = this.cluster.config.udtDecimals;
@@ -947,9 +1272,15 @@ export class AuctionEngine {
               sellerLocation: lot.sellerLocation,
               imageUrl: lot.imageUrl,
               conditionBadge: lot.conditionBadge,
+              fulfillmentType: lot.fulfillmentType,
+              digitalAssetTitle: lot.digitalAssetTitle,
               startPriceUsd: Number(lot.startPriceDisplay),
               minIncrementUsd: Number(lot.minIncrementDisplay),
+              incentiveMode: lot.incentiveMode,
               rebateBps: lot.rebateBps,
+              maxRebateBudgetUsd: lot.maxRebateBudgetDisplay
+                ? Number(lot.maxRebateBudgetDisplay)
+                : null,
               popcornWindowSecs: lot.popcornWindowSecs,
               durationSecs: lot.durationSecs,
             },
@@ -960,8 +1291,10 @@ export class AuctionEngine {
 
       if (rebalance) {
         const target = parseUsdToUnits(25, dec);
-        await this.cluster.rebalanceBidderTo("bidder_a", target).catch(() => {});
-        await this.cluster.rebalanceBidderTo("bidder_b", target).catch(() => {});
+        const roles = this.cluster.bidderRoles ?? ["bidder_a", "bidder_b"];
+        for (const r of roles) {
+          await this.cluster.rebalanceBidderTo(r, target).catch(() => {});
+        }
       }
 
       this.emit("lot_reset", { lotId });
@@ -969,9 +1302,26 @@ export class AuctionEngine {
     });
   }
 
+  async resetShow(rebalance = true): Promise<AuctionLot[]> {
+    for (const lot of this.getLots()) {
+      await this.resetLot(lot.id, false);
+    }
+    if (rebalance) {
+      const dec = this.cluster.config.udtDecimals;
+      const target = parseUsdToUnits(25, dec);
+      const roles = this.cluster.bidderRoles ?? ["bidder_a", "bidder_b"];
+      for (const r of roles) {
+        await this.cluster.rebalanceBidderTo(r, target).catch(() => {});
+      }
+    }
+    this.emit("lot_reset", { showReset: true });
+    return this.getLots();
+  }
+
   /**
-   * Executes live adversarial refusal tests directly against the connected fnn v0.10.1 nodes
-   * (Sublate: refusals get first-class visibility with real machine-readable errors).
+   * Executes adversarial refusal probes:
+   * - 3 live on-wire Fiber v0.10.1 RPC probes (UNFUNDED_HTLC_TIMEOUT, WRONG_PREIMAGE_SETTLE, CONCURRENT_BID_SUPERSEDED)
+   * - 1 local pre-invoice increment arithmetic check (INCREMENT_BELOW_REBATE_FLOOR)
    */
   async runAdversarialRefusal(code: RefusalCode): Promise<RefusalResult> {
     const start = performance.now();
@@ -982,7 +1332,7 @@ export class AuctionEngine {
       const { paymentPreimage, paymentHash } = generateHoldSecret();
       const { result: inv } = await this.cluster.clients.seller.newHoldInvoice({
         amountUnits: parseUsdToUnits(2, dec),
-        description: "Adversarial Probe: Unfunded Ghost Bid ($2.00)",
+        description: "Adversarial Probe: Unfunded Bid ($2.00)",
         paymentHash,
         udtTypeScript: this.cluster.config.udtTypeScript,
       });
@@ -1001,11 +1351,12 @@ export class AuctionEngine {
       await this.cluster.clients.seller.cancelInvoice(paymentHash, "REFUSAL_CLEANUP");
       result = {
         code,
-        title: "Unfunded Ghost Bid Blocked (Lock-Before-Cancel)",
+        kind: "live_fiber_rpc",
+        title: "Unfunded Bid Blocked (Lock-Before-Cancel)",
         passed,
         latencyMs: Math.round((performance.now() - start) * 100) / 100,
         summary: passed
-          ? "fnn refused to settle an unpaid Hold Invoice; standing auction leader remains untouched."
+          ? "Live fnn refused to settle an unpaid Hold Invoice (-32000 Invoice is still open); standing leader untouched."
           : "Unexpected response from fnn on unpaid invoice settle.",
         rawFiberError: rawError,
         proofDetails: {
@@ -1046,11 +1397,12 @@ export class AuctionEngine {
       const { payment } = await this.cluster.clients.bidder_b.waitPaymentTerminal(paymentHash);
       result = {
         code,
-        title: "Forged Settlement Preimage Rejected & Funds Refunded",
+        kind: "live_fiber_rpc",
+        title: "Forged Settlement Preimage Rejected & Refunded",
         passed: passed && payment.status === "Failed",
         latencyMs: Math.round((performance.now() - start) * 100) / 100,
         summary:
-          "fnn rejected the mismatched preimage (Hash mismatch), then cancel_invoice released Node B's $1.00 back to spendable.",
+          "Live fnn rejected the mismatched preimage (Hash mismatch), then cancel_invoice released Node B's $1.00 back to spendable.",
         rawFiberError: rawError,
         proofDetails: {
           paymentHash,
@@ -1094,7 +1446,6 @@ export class AuctionEngine {
         this.cluster.clients.seller.waitInvoiceStatus(secB.paymentHash, "Received"),
       ]);
 
-      // Deterministic tie-break: cancel B immediately, then cancel A too (zero net balance drift during lab test!)
       const tCancel = performance.now();
       await this.cluster.clients.seller.cancelInvoice(
         secB.paymentHash,
@@ -1105,12 +1456,12 @@ export class AuctionEngine {
       );
       const loserCancelMs = Math.round((performance.now() - tCancel) * 100) / 100;
 
-      // Release A's lab lock cleanly as well so judge balances stay intact after running the lab
       await this.cluster.clients.seller.cancelInvoice(secA.paymentHash, "RACE_LAB_RELEASE");
       await this.cluster.clients.bidder_a.waitPaymentTerminal(secA.paymentHash);
 
       result = {
         code,
+        kind: "live_fiber_rpc",
         title: "Simultaneous Equal-Bid Race Auto-Resolved",
         passed: pB.status === "Failed" && /InvoiceCancelled/i.test(pB.failed_error ?? ""),
         latencyMs: Math.round((performance.now() - start) * 100) / 100,
@@ -1125,26 +1476,29 @@ export class AuctionEngine {
         executedAt: new Date().toISOString(),
       };
     } else {
-      // INCREMENT_BELOW_REBATE_FLOOR — deterministic wash-bid & dust guard
+      // Local pre-invoice arithmetic guard (explicitly labeled local_arithmetic_guard)
       const sampleLot = this.getLots()[0];
       const minNext = BigInt(sampleLot.nextMinBidUnits);
       const dustBid = minNext > parseUsdToUnits(0.5, dec) ? minNext - parseUsdToUnits(0.5, dec) : 1n;
       const sampleJump = parseUsdToUnits(2, dec);
-      const sampleRebate = computeOutbidRebate(sampleJump, sampleLot.rebateBps);
-      const washNetLoss = sampleJump - sampleRebate;
+      const effectiveBps = sampleLot.rebateBps > 0 ? sampleLot.rebateBps : 1500;
+      const sampleRebate = computeOutbidRebate(sampleJump, effectiveBps);
+      const selfOutbidLoss = sampleJump - sampleRebate;
 
       result = {
         code: "INCREMENT_BELOW_REBATE_FLOOR",
-        title: "Sub-Minimum Increment & Wash-Bid Floor Enforced",
-        passed: dustBid < minNext && washNetLoss > 0n,
+        kind: "local_arithmetic_guard",
+        title: "Local Increment & Single-Party Self-Outbid Floor",
+        passed: dustBid < minNext && selfOutbidLoss > 0n,
         latencyMs: Math.round((performance.now() - start) * 100) / 100,
-        summary: `Rejected $${formatUnits(dustBid, dec)} (< min $${formatUnits(minNext, dec)}) before minting an invoice; self-outbidding +$2.00 earns +$${formatUnits(sampleRebate, dec)} while increasing binding settlement liability by +$2.00 (net loss -$${formatUnits(washNetLoss, dec)}).`,
+        summary: `Local engine guard rejected $${formatUnits(dustBid, dec)} (< min $${formatUnits(minNext, dec)}) before minting an invoice. At ${(effectiveBps / 100).toFixed(0)}%, solo self-outbidding +$2.00 incurs a -$${formatUnits(selfOutbidLoss, dec)} arithmetic net loss (note: does not by itself eliminate multi-party collusion).`,
         proofDetails: {
           lotId: sampleLot.id,
           attemptedUsd: formatUnits(dustBid, dec),
           requiredMinUsd: formatUnits(minNext, dec),
-          rebateBps: sampleLot.rebateBps,
-          washBidSelfPenaltyOn2Usd: `-$${formatUnits(washNetLoss, dec)}`,
+          rebateBps: effectiveBps,
+          singlePartySelfPenaltyOn2Usd: `-$${formatUnits(selfOutbidLoss, dec)}`,
+          scopeNote: "Local arithmetic validation before Fiber RPC",
         },
         executedAt: new Date().toISOString(),
       };

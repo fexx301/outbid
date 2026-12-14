@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AuctionLot, RefusalResult } from "../types.js";
+import { resolveIncentiveMode } from "../lots/catalog.js";
 
 export interface PersistedEngineState {
   version: 1;
@@ -36,19 +37,36 @@ export function loadPersistedState(
     if (parsed.version !== 1 || !Array.isArray(parsed.lots)) {
       return null;
     }
-    const sanitizedLots: AuctionLot[] = parsed.lots.map((lot) => ({
-      ...lot,
-      // External invoice pollers do not survive process death; clear stale pending QR cleanly.
-      externalPendingBid: null,
-      // Recover cleanly if the container terminated mid-settle before Claim Pass was persisted.
-      status: lot.status === "SETTLING" ? "LIVE" : lot.status,
-    }));
+    const sanitizedLots: AuctionLot[] = parsed.lots.map((lot) => {
+      const inc = resolveIncentiveMode(lot.incentiveMode, lot.rebateBps);
+      return {
+        ...lot,
+        fulfillmentType: lot.fulfillmentType ?? "physical",
+        incentiveMode: inc.mode,
+        rebateBps: inc.bps,
+        maxRebateBudgetUnits: lot.maxRebateBudgetUnits ?? null,
+        maxRebateBudgetDisplay: lot.maxRebateBudgetDisplay ?? null,
+        fulfillment: lot.fulfillment ?? null,
+        // External invoice pollers do not survive process restart; clear stale pending QR cleanly.
+        externalPendingBids: [],
+        externalPendingBid: null,
+        // Recover cleanly if the container terminated mid-settle before Claim Pass was persisted.
+        status: lot.status === "SETTLING" ? "LIVE" : lot.status,
+      };
+    });
     const preimages: Record<string, string> =
       parsed.preimages && typeof parsed.preimages === "object"
         ? { ...parsed.preimages }
         : {};
     const lastRefusals: RefusalResult[] = Array.isArray(parsed.lastRefusals)
-      ? parsed.lastRefusals
+      ? parsed.lastRefusals.map((r) => ({
+          ...r,
+          kind:
+            r.kind ??
+            (r.code === "INCREMENT_BELOW_REBATE_FLOOR"
+              ? "local_arithmetic_guard"
+              : "live_fiber_rpc"),
+        }))
       : [];
 
     return {
