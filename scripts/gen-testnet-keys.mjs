@@ -21,7 +21,7 @@ async function main() {
     return;
   }
 
-  const roles = ["seller", "bidder_a", "bidder_b"];
+  const roles = ["seller", "bidder_a", "bidder_b", "bidder_c"];
   const nodes = {};
 
   for (const role of roles) {

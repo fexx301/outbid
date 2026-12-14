@@ -10,10 +10,34 @@ import type {
 import { FiberRpcClient, formatUnits, type RawChannel } from "./client.js";
 
 export function loadFiberRuntimeConfig(rootDir: string): FiberRuntimeConfig {
-  // Explicit env vars override runtime.json (used on CKB Pudge Testnet / hosted VPS)
   if (process.env.FIBER_SELLER_RPC && process.env.FIBER_UDT_CODE_HASH) {
     const network = (process.env.FIBER_NETWORK ?? "testnet") as FiberRuntimeConfig["network"];
-    const currency = (process.env.FIBER_CURRENCY ?? (network === "testnet" ? "Fibt" : "Fibd")) as FiberRuntimeConfig["currency"];
+    const currency = (process.env.FIBER_CURRENCY ??
+      (network === "testnet" ? "Fibt" : "Fibd")) as FiberRuntimeConfig["currency"];
+    const nodes: FiberRuntimeConfig["nodes"] = {
+      seller: {
+        name: "seller",
+        label: "Drop Host (Seller)",
+        rpcUrl: process.env.FIBER_SELLER_RPC,
+      },
+      bidder_a: {
+        name: "bidder_a",
+        label: "Seat 1 (Node A)",
+        rpcUrl: process.env.FIBER_BIDDER_A_RPC ?? process.env.FIBER_SELLER_RPC,
+      },
+      bidder_b: {
+        name: "bidder_b",
+        label: "Seat 2 (Node B)",
+        rpcUrl: process.env.FIBER_BIDDER_B_RPC ?? process.env.FIBER_SELLER_RPC,
+      },
+    };
+    if (process.env.FIBER_BIDDER_C_RPC) {
+      nodes.bidder_c = {
+        name: "bidder_c",
+        label: "Seat 3 (Node C)",
+        rpcUrl: process.env.FIBER_BIDDER_C_RPC,
+      };
+    }
     return {
       network,
       currency,
@@ -21,28 +45,14 @@ export function loadFiberRuntimeConfig(rootDir: string): FiberRuntimeConfig {
       ckbExplorerBase: process.env.CKB_EXPLORER_BASE ?? "https://pudge.explorer.nervos.org",
       udtSymbol: process.env.FIBER_UDT_SYMBOL ?? "RUSD",
       udtDecimals: Number(process.env.FIBER_UDT_DECIMALS ?? "8"),
+      isOfficialRusd: process.env.FIBER_IS_OFFICIAL_RUSD === "true",
       udtTypeScript: {
         code_hash: process.env.FIBER_UDT_CODE_HASH,
-        hash_type: (process.env.FIBER_UDT_HASH_TYPE ?? "type") as FiberRuntimeConfig["udtTypeScript"]["hash_type"],
+        hash_type: (process.env.FIBER_UDT_HASH_TYPE ??
+          "type") as FiberRuntimeConfig["udtTypeScript"]["hash_type"],
         args: process.env.FIBER_UDT_ARGS ?? "0x",
       },
-      nodes: {
-        seller: {
-          name: "seller",
-          label: "Drop Host (Seller)",
-          rpcUrl: process.env.FIBER_SELLER_RPC,
-        },
-        bidder_a: {
-          name: "bidder_a",
-          label: "Judge Wallet (Node A)",
-          rpcUrl: process.env.FIBER_BIDDER_A_RPC ?? process.env.FIBER_SELLER_RPC,
-        },
-        bidder_b: {
-          name: "bidder_b",
-          label: "Rival Bidder (Node B)",
-          rpcUrl: process.env.FIBER_BIDDER_B_RPC ?? process.env.FIBER_SELLER_RPC,
-        },
-      },
+      nodes,
     };
   }
 
@@ -60,11 +70,13 @@ export function loadFiberRuntimeConfig(rootDir: string): FiberRuntimeConfig {
 
 export class FiberCluster {
   readonly config: FiberRuntimeConfig;
+  readonly bidderRoles: BidderRole[];
   readonly clients: Record<FiberNodeRole, FiberRpcClient>;
   readonly pubkeys: Record<FiberNodeRole, string> = {
     seller: "",
     bidder_a: "",
     bidder_b: "",
+    bidder_c: "",
   };
   fnnVersion = "unknown";
   private readonly rpcLogBuffer: RpcLogEntry[] = [];
@@ -72,32 +84,45 @@ export class FiberCluster {
 
   constructor(config: FiberRuntimeConfig) {
     this.config = config;
+    this.bidderRoles = config.nodes.bidder_c
+      ? ["bidder_a", "bidder_b", "bidder_c"]
+      : ["bidder_a", "bidder_b"];
+
     const onAudit = (entry: RpcLogEntry) => {
       this.rpcLogBuffer.unshift(entry);
       if (this.rpcLogBuffer.length > 100) this.rpcLogBuffer.pop();
       for (const l of this.listeners) l(entry);
     };
 
+    const makeClient = (role: FiberNodeRole, rpcUrl: string) =>
+      new FiberRpcClient({
+        role,
+        rpcUrl,
+        currency: config.currency,
+        onAudit,
+      });
+
     this.clients = {
-      seller: new FiberRpcClient({
-        role: "seller",
-        rpcUrl: config.nodes.seller.rpcUrl,
-        currency: config.currency,
-        onAudit,
-      }),
-      bidder_a: new FiberRpcClient({
-        role: "bidder_a",
-        rpcUrl: config.nodes.bidder_a.rpcUrl,
-        currency: config.currency,
-        onAudit,
-      }),
-      bidder_b: new FiberRpcClient({
-        role: "bidder_b",
-        rpcUrl: config.nodes.bidder_b.rpcUrl,
-        currency: config.currency,
-        onAudit,
-      }),
+      seller: makeClient("seller", config.nodes.seller.rpcUrl),
+      bidder_a: makeClient("bidder_a", config.nodes.bidder_a.rpcUrl),
+      bidder_b: makeClient("bidder_b", config.nodes.bidder_b.rpcUrl),
+      // Fallback placeholder if running in legacy 2-bidder mode; never called unless in bidderRoles
+      bidder_c: makeClient(
+        "bidder_c",
+        config.nodes.bidder_c?.rpcUrl ?? config.nodes.bidder_b.rpcUrl
+      ),
     };
+  }
+
+  hasBidder(role: BidderRole): boolean {
+    return this.bidderRoles.includes(role);
+  }
+
+  getNodeLabel(role: FiberNodeRole): string {
+    if (role === "bidder_c") {
+      return this.config.nodes.bidder_c?.label ?? "Seat 3 (Node C)";
+    }
+    return this.config.nodes[role].label;
   }
 
   onRpcEvent(listener: (entry: RpcLogEntry) => void): () => void {
@@ -110,15 +135,19 @@ export class FiberCluster {
   }
 
   async connect(): Promise<void> {
-    const [sellerInfo, bidderAInfo, bidderBInfo] = await Promise.all([
-      this.clients.seller.nodeInfo(),
-      this.clients.bidder_a.nodeInfo(),
-      this.clients.bidder_b.nodeInfo(),
-    ]);
-    this.pubkeys.seller = sellerInfo.pubkey;
-    this.pubkeys.bidder_a = bidderAInfo.pubkey;
-    this.pubkeys.bidder_b = bidderBInfo.pubkey;
-    this.fnnVersion = sellerInfo.version;
+    const rolesToConnect: FiberNodeRole[] = ["seller", ...this.bidderRoles];
+    const infos = await Promise.all(
+      rolesToConnect.map(async (role) => ({
+        role,
+        info: await this.clients[role].nodeInfo(),
+      }))
+    );
+    for (const { role, info } of infos) {
+      this.pubkeys[role] = info.pubkey;
+      if (role === "seller") {
+        this.fnnVersion = info.version;
+      }
+    }
   }
 
   private pickUdtChannel(channels: RawChannel[]): RawChannel | undefined {
@@ -135,22 +164,17 @@ export class FiberCluster {
     );
   }
 
-  private toSnapshot(
-    role: FiberNodeRole,
-    ch: RawChannel
-  ): ChannelSnapshot {
+  private toSnapshot(role: FiberNodeRole, ch: RawChannel): ChannelSnapshot {
     const local = BigInt(ch.local_balance);
     const remote = BigInt(ch.remote_balance);
     const offered = BigInt(ch.offered_tlc_balance);
     const received = BigInt(ch.received_tlc_balance);
-    // Verified live in fnn v0.10.1: local_balance does NOT subtract outgoing pending HTLCs;
-    // real immediately spendable capacity is local_balance - offered_tlc_balance.
     const spendable = local > offered ? local - offered : 0n;
     const dec = this.config.udtDecimals;
 
     return {
       role,
-      label: this.config.nodes[role].label,
+      label: this.getNodeLabel(role),
       pubkey: this.pubkeys[role],
       peerPubkey: ch.pubkey,
       channelId: ch.channel_id,
@@ -171,42 +195,49 @@ export class FiberCluster {
   }
 
   async getChannelSnapshots(): Promise<ChannelSnapshot[]> {
-    const [chA, chB, chSellerA, chSellerB] = await Promise.all([
-      this.clients.bidder_a.listChannels(this.pubkeys.seller),
-      this.clients.bidder_b.listChannels(this.pubkeys.seller),
-      this.clients.seller.listChannels(this.pubkeys.bidder_a),
-      this.clients.seller.listChannels(this.pubkeys.bidder_b),
-    ]);
+    const bidderChannelResults = await Promise.all(
+      this.bidderRoles.map(async (role) => {
+        const [bChs, sChs] = await Promise.all([
+          this.clients[role].listChannels(this.pubkeys.seller),
+          this.clients.seller.listChannels(this.pubkeys[role]),
+        ]);
+        return {
+          role,
+          bidderCh: this.pickUdtChannel(bChs),
+          sellerCh: this.pickUdtChannel(sChs),
+        };
+      })
+    );
 
     const snapshots: ChannelSnapshot[] = [];
-    const udtA = this.pickUdtChannel(chA);
-    const udtB = this.pickUdtChannel(chB);
-    const udtSA = this.pickUdtChannel(chSellerA);
-    const udtSB = this.pickUdtChannel(chSellerB);
+    const sellerChannels: RawChannel[] = [];
 
-    if (udtA) snapshots.push(this.toSnapshot("bidder_a", udtA));
-    if (udtB) snapshots.push(this.toSnapshot("bidder_b", udtB));
+    for (const item of bidderChannelResults) {
+      if (item.bidderCh) {
+        snapshots.push(this.toSnapshot(item.role, item.bidderCh));
+      }
+      if (item.sellerCh) {
+        sellerChannels.push(item.sellerCh);
+      }
+    }
 
-    // Aggregate seller balance across both bidder channels into one clear Seller snapshot
-    if (udtSA || udtSB) {
-      const local =
-        (udtSA ? BigInt(udtSA.local_balance) : 0n) +
-        (udtSB ? BigInt(udtSB.local_balance) : 0n);
-      const remote =
-        (udtSA ? BigInt(udtSA.remote_balance) : 0n) +
-        (udtSB ? BigInt(udtSB.remote_balance) : 0n);
-      const offered =
-        (udtSA ? BigInt(udtSA.offered_tlc_balance) : 0n) +
-        (udtSB ? BigInt(udtSB.offered_tlc_balance) : 0n);
-      const received =
-        (udtSA ? BigInt(udtSA.received_tlc_balance) : 0n) +
-        (udtSB ? BigInt(udtSB.received_tlc_balance) : 0n);
+    if (sellerChannels.length > 0) {
+      let local = 0n;
+      let remote = 0n;
+      let offered = 0n;
+      let received = 0n;
+      for (const sc of sellerChannels) {
+        local += BigInt(sc.local_balance);
+        remote += BigInt(sc.remote_balance);
+        offered += BigInt(sc.offered_tlc_balance);
+        received += BigInt(sc.received_tlc_balance);
+      }
       const spendable = local > offered ? local - offered : 0n;
       const dec = this.config.udtDecimals;
-      const primary = udtSA ?? udtSB!;
+      const primary = sellerChannels[0];
       snapshots.unshift({
         role: "seller",
-        label: this.config.nodes.seller.label,
+        label: this.getNodeLabel("seller"),
         pubkey: this.pubkeys.seller,
         peerPubkey: primary.pubkey,
         channelId: primary.channel_id,
@@ -229,14 +260,13 @@ export class FiberCluster {
     return snapshots;
   }
 
-  /**
-   * Rebalances a bidder's channel back toward targetUnits (e.g. 25.00 RUSD) via real off-chain
-   * Fiber UDT payments so judges can reset & replay fresh drops without restarting CKB.
-   */
   async rebalanceBidderTo(
     role: BidderRole,
     targetUnits: bigint
   ): Promise<{ movedUnits: bigint; direction: "seller_to_bidder" | "bidder_to_seller" | "none" }> {
+    if (!this.hasBidder(role)) {
+      return { movedUnits: 0n, direction: "none" };
+    }
     const chList = await this.clients[role].listChannels(this.pubkeys.seller);
     const ch = this.pickUdtChannel(chList);
     if (!ch) throw new Error(`No ready UDT channel for ${role}`);
@@ -252,7 +282,6 @@ export class FiberCluster {
     if (diff === 0n) return { movedUnits: 0n, direction: "none" };
 
     if (diff > 0n) {
-      // Seller tops bidder back up to target
       const { result: inv } = await this.clients[role].newStandardInvoice({
         amountUnits: diff,
         description: `Outbid demo channel top-up (${role})`,
@@ -265,7 +294,6 @@ export class FiberCluster {
       await this.clients.seller.waitPaymentTerminal(inv.invoice.data.payment_hash);
       return { movedUnits: diff, direction: "seller_to_bidder" };
     } else {
-      // Bidder returns excess back to seller
       const excess = -diff;
       const { result: inv } = await this.clients.seller.newStandardInvoice({
         amountUnits: excess,

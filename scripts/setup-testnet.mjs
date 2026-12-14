@@ -1,4 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -27,9 +28,32 @@ const OFFICIAL_RUSD_TYPE_ID_ARGS =
 
 const PORTS = {
   seller: { fiber: 28341, rpc: 28227, label: "Drop Host (Seller)" },
-  bidder_a: { fiber: 28342, rpc: 28228, label: "Judge Wallet (Node A)" },
-  bidder_b: { fiber: 28343, rpc: 28229, label: "Rival Bidder (Node B)" },
+  bidder_a: { fiber: 28342, rpc: 28228, label: "Seat 1 (Node A)" },
+  bidder_b: { fiber: 28343, rpc: 28229, label: "Seat 2 (Node B)" },
+  bidder_c: { fiber: 28344, rpc: 28230, label: "Seat 3 (Node C)" },
 };
+
+const ALL_ROLES = ["seller", "bidder_a", "bidder_b", "bidder_c"];
+const BIDDER_ROLES = ["bidder_a", "bidder_b", "bidder_c"];
+
+function loadOrCreateBidderCKey() {
+  if (process.env.FIBER_BIDDER_C_KEY?.trim()) {
+    return process.env.FIBER_BIDDER_C_KEY.replace(/^0x/i, "").trim();
+  }
+  const persistedKeyPath = path.join(DATA_DIR, "bidder_c.key");
+  if (fs.existsSync(persistedKeyPath)) {
+    return fs.readFileSync(persistedKeyPath, "utf8").replace(/^0x/i, "").trim();
+  }
+  const legacyKeyPath = path.join(DATA_DIR, "nodes", "bidder_c", "ckb", "key");
+  if (fs.existsSync(legacyKeyPath)) {
+    const k = fs.readFileSync(legacyKeyPath, "utf8").replace(/^0x/i, "").trim();
+    if (/^[0-9a-fA-F]{64}$/.test(k)) return k;
+  }
+  const fresh = crypto.randomBytes(32).toString("hex");
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(persistedKeyPath, fresh + "\n", { mode: 0o600 });
+  return fresh;
+}
 
 function loadKeys() {
   if (
@@ -41,6 +65,7 @@ function loadKeys() {
       seller: process.env.FIBER_SELLER_KEY.replace(/^0x/i, "").trim(),
       bidder_a: process.env.FIBER_BIDDER_A_KEY.replace(/^0x/i, "").trim(),
       bidder_b: process.env.FIBER_BIDDER_B_KEY.replace(/^0x/i, "").trim(),
+      bidder_c: loadOrCreateBidderCKey(),
     };
   }
   const localPath = path.join(ROOT_DIR, ".fiber-runtime", "testnet-keys.json");
@@ -54,6 +79,7 @@ function loadKeys() {
     seller: parsed.nodes.seller.privkeyHexNo0x,
     bidder_a: parsed.nodes.bidder_a.privkeyHexNo0x,
     bidder_b: parsed.nodes.bidder_b.privkeyHexNo0x,
+    bidder_c: parsed.nodes.bidder_c?.privkeyHexNo0x ?? loadOrCreateBidderCKey(),
   };
 }
 
@@ -240,7 +266,7 @@ async function cmdFund() {
 
   const signers = {};
   const meta = {};
-  for (const role of ["seller", "bidder_a", "bidder_b"]) {
+  for (const role of ALL_ROLES) {
     const signer = new ccc.SignerCkbPrivateKey(client, "0x" + keys[role]);
     const addrObj = await signer.getRecommendedAddressObj();
     signers[role] = signer;
@@ -264,92 +290,116 @@ async function cmdFund() {
     args: OFFICIAL_RUSD_ARGS,
   };
 
-  const [sellerCkb, bidderACkb, bidderBCkb, sellerOfficialRusd, bidderAXudt, bidderBXudt] =
-    await Promise.all([
-      getPlainCkbCapacity(meta.seller.lock),
-      getPlainCkbCapacity(meta.bidder_a.lock),
-      getPlainCkbCapacity(meta.bidder_b.lock),
-      getUdtBalance(meta.seller.lock, officialRusdScript),
-      getUdtBalance(meta.bidder_a.lock, xudtScript),
-      getUdtBalance(meta.bidder_b.lock, xudtScript),
-    ]);
+  const ckbBalances = {};
+  const xudtBalances = {};
+  const officialBalances = {};
+  await Promise.all(
+    ALL_ROLES.map(async (role) => {
+      const [ckb, xudt, official] = await Promise.all([
+        getPlainCkbCapacity(meta[role].lock),
+        getUdtBalance(meta[role].lock, xudtScript),
+        getUdtBalance(meta[role].lock, officialRusdScript),
+      ]);
+      ckbBalances[role] = ckb;
+      xudtBalances[role] = xudt;
+      officialBalances[role] = official;
+    })
+  );
 
   console.log("Pudge Testnet balances:");
-  console.log(`  seller   CKB: ${(Number(sellerCkb) / 1e8).toFixed(1)} | official RUSD: ${(Number(sellerOfficialRusd) / 1e8).toFixed(2)}`);
-  console.log(`  bidder_a CKB: ${(Number(bidderACkb) / 1e8).toFixed(1)} | Outbid xUDT: ${(Number(bidderAXudt) / 1e8).toFixed(2)}`);
-  console.log(`  bidder_b CKB: ${(Number(bidderBCkb) / 1e8).toFixed(1)} | Outbid xUDT: ${(Number(bidderBXudt) / 1e8).toFixed(2)}`);
+  for (const role of ALL_ROLES) {
+    console.log(
+      `  ${role.padEnd(9)} CKB: ${(Number(ckbBalances[role]) / 1e8).toFixed(1)} | Outbid xUDT: ${(Number(xudtBalances[role]) / 1e8).toFixed(2)} | official RUSD: ${(Number(officialBalances[role]) / 1e8).toFixed(2)}`
+    );
+  }
 
   const existingRuntimePath = path.join(DATA_DIR, "runtime.json");
-  let fundingTxHash = fs.existsSync(existingRuntimePath)
-    ? JSON.parse(fs.readFileSync(existingRuntimePath, "utf8")).fundingTxHash
-    : process.env.OUTBID_FUNDING_TX_HASH;
+  const existingRuntime = fs.existsSync(existingRuntimePath)
+    ? JSON.parse(fs.readFileSync(existingRuntimePath, "utf8"))
+    : null;
+  let fundingTxHash = existingRuntime?.fundingTxHash ?? process.env.OUTBID_FUNDING_TX_HASH;
+  const fundingTxHashes = Array.isArray(existingRuntime?.fundingTxHashes)
+    ? [...existingRuntime.fundingTxHashes]
+    : fundingTxHash
+      ? [fundingTxHash]
+      : [];
 
-  // Use official RUSD if all 3 accounts hold it; otherwise mint/use real Pudge xUDT ("RUSD")
-  const [bAOfficial, bBOfficial] = await Promise.all([
-    getUdtBalance(meta.bidder_a.lock, officialRusdScript),
-    getUdtBalance(meta.bidder_b.lock, officialRusdScript),
-  ]);
+  // Use official RUSD if all 4 accounts hold enough; otherwise mint/use real Pudge xUDT ("RUSD" test asset)
   const useOfficialRusd =
-    sellerOfficialRusd >= 35_00000000n &&
-    bAOfficial >= 25_00000000n &&
-    bBOfficial >= 25_00000000n;
+    officialBalances.seller >= 50_00000000n &&
+    BIDDER_ROLES.every((r) => officialBalances[r] >= 25_00000000n);
 
-  if (!useOfficialRusd && (bidderACkb < 500_00000000n || bidderAXudt < 50_00000000n || bidderBXudt < 50_00000000n)) {
-    if (sellerCkb < 4000_00000000n) {
-      throw new Error(
-        `Seller address ${meta.seller.address} has only ${(Number(sellerCkb) / 1e8).toFixed(1)} CKB on Pudge Testnet. Claim >= 5,000 CKB at https://faucet.nervos.org first!`
+  if (!useOfficialRusd) {
+    const biddersNeedingCkb = BIDDER_ROLES.filter((r) => ckbBalances[r] < 500_00000000n);
+    const biddersNeedingUdt = BIDDER_ROLES.filter((r) => xudtBalances[r] < 50_00000000n);
+    const sellerNeedsUdt = xudtBalances.seller < 50_00000000n;
+
+    if (biddersNeedingCkb.length > 0 || biddersNeedingUdt.length > 0 || sellerNeedsUdt) {
+      const requiredCkb =
+        BigInt(biddersNeedingCkb.length) * 1200_00000000n +
+        BigInt(biddersNeedingUdt.length) * 400_00000000n +
+        (sellerNeedsUdt ? 400_00000000n : 0n) +
+        200_00000000n;
+      if (ckbBalances.seller < requiredCkb) {
+        throw new Error(
+          `Seller address ${meta.seller.address} has only ${(Number(ckbBalances.seller) / 1e8).toFixed(1)} CKB on Pudge Testnet (needs >= ${(Number(requiredCkb) / 1e8).toFixed(0)} CKB). Claim CKB at https://faucet.nervos.org first!`
+        );
+      }
+
+      console.log(
+        `Funding Pudge Testnet CKB (${biddersNeedingCkb.join(", ") || "none"}) + minting Outbid xUDT (${[...biddersNeedingUdt, ...(sellerNeedsUdt ? ["seller"] : [])].join(", ") || "none"})...`
       );
-    }
+      const udtTypeObj = ccc.Script.from({
+        codeHash: PUDGE_XUDT_CODE_HASH,
+        hashType: "type",
+        args: meta.seller.lockHash,
+      });
 
-    console.log("Distributing Pudge Testnet CKB + minting Outbid xUDT (RUSD) to seller, bidder_a, bidder_b...");
-    const udtTypeObj = ccc.Script.from({
-      codeHash: PUDGE_XUDT_CODE_HASH,
-      hashType: "type",
-      args: meta.seller.lockHash,
-    });
-
-    const outputs = [];
-    const outputsData = [];
-    // Send 1,200 CKB (2 x 600 CKB) to bidder_a & bidder_b for channel funding + fees
-    for (const r of ["bidder_a", "bidder_b"]) {
-      for (let i = 0; i < 2; i++) {
-        outputs.push({ capacity: ccc.fixedPointFrom(600), lock: meta[r].lock });
-        outputsData.push("0x");
+      const outputs = [];
+      const outputsData = [];
+      for (const r of biddersNeedingCkb) {
+        for (let i = 0; i < 2; i++) {
+          outputs.push({ capacity: ccc.fixedPointFrom(600), lock: meta[r].lock });
+          outputsData.push("0x");
+        }
       }
-    }
-    // Mint 2 x 1,000.00 xUDT cells (200 CKB each) for seller, bidder_a, bidder_b
-    for (const r of ["seller", "bidder_a", "bidder_b"]) {
-      for (let i = 0; i < 2; i++) {
-        outputs.push({ capacity: ccc.fixedPointFrom(200), lock: meta[r].lock, type: udtTypeObj });
-        outputsData.push(u128ToLeHex(1000_00000000n));
+      const udtRecipients = sellerNeedsUdt
+        ? ["seller", ...biddersNeedingUdt]
+        : biddersNeedingUdt;
+      for (const r of udtRecipients) {
+        for (let i = 0; i < 2; i++) {
+          outputs.push({ capacity: ccc.fixedPointFrom(200), lock: meta[r].lock, type: udtTypeObj });
+          outputsData.push(u128ToLeHex(1000_00000000n));
+        }
       }
-    }
 
-    const tx = ccc.Transaction.from({
-      outputs,
-      outputsData,
-      cellDeps: [
-        { outPoint: { txHash: PUDGE_XUDT_DEP_TX, index: 0 }, depType: "code" },
-      ],
-    });
-    await tx.completeInputsByCapacity(signers.seller);
-    await tx.completeFeeBy(signers.seller, 2000);
-    fundingTxHash = await signers.seller.sendTransaction(tx);
-    console.log(`Broadcast Pudge Testnet funding & xUDT mint tx: ${EXPLORER_BASE}/transaction/${fundingTxHash}`);
-    console.log("Waiting for Pudge Testnet commitment...");
-    await waitTxCommitted(fundingTxHash);
-    console.log("Committed on CKB Pudge Testnet!");
+      const tx = ccc.Transaction.from({
+        outputs,
+        outputsData,
+        cellDeps: [
+          { outPoint: { txHash: PUDGE_XUDT_DEP_TX, index: 0 }, depType: "code" },
+        ],
+      });
+      await tx.completeInputsByCapacity(signers.seller);
+      await tx.completeFeeBy(signers.seller, 2000);
+      const newTxHash = await signers.seller.sendTransaction(tx);
+      if (!fundingTxHash) fundingTxHash = newTxHash;
+      if (!fundingTxHashes.includes(newTxHash)) fundingTxHashes.push(newTxHash);
+      console.log(`Broadcast Pudge Testnet funding & xUDT mint tx: ${EXPLORER_BASE}/transaction/${newTxHash}`);
+      console.log("Waiting for Pudge Testnet commitment...");
+      await waitTxCommitted(newTxHash);
+      console.log("Committed on CKB Pudge Testnet!");
+    }
   }
 
   const activeUdt = useOfficialRusd
     ? { isOfficialRusd: true, ...officialRusdScript }
     : { isOfficialRusd: false, ...xudtScript };
 
-  for (const role of ["seller", "bidder_a", "bidder_b"]) {
+  for (const role of ALL_ROLES) {
     const dir = path.join(DATA_DIR, "nodes", role);
     fs.mkdirSync(path.join(dir, "ckb"), { recursive: true });
     fs.mkdirSync(path.join(dir, "fiber"), { recursive: true });
-    // Only write plain key if encrypted key doesn't already exist on volume
     const keyPath = path.join(dir, "ckb", "key");
     if (!fs.existsSync(keyPath)) {
       fs.writeFileSync(keyPath, keys[role] + "\n", { mode: 0o600 });
@@ -364,14 +414,16 @@ async function cmdFund() {
     ckbExplorerBase: EXPLORER_BASE,
     udtSymbol: "RUSD",
     udtDecimals: 8,
+    isOfficialRusd: useOfficialRusd,
     udtTypeScript: {
       code_hash: activeUdt.code_hash,
       hash_type: activeUdt.hash_type,
       args: activeUdt.args,
     },
     fundingTxHash,
+    fundingTxHashes,
     nodes: Object.fromEntries(
-      ["seller", "bidder_a", "bidder_b"].map((role) => [
+      ALL_ROLES.map((role) => [
         role,
         {
           name: role,
@@ -401,7 +453,7 @@ async function cmdChannels() {
   const ONE = 100_000_000n;
   const hex = (n) => "0x" + BigInt(n).toString(16);
 
-  for (const role of ["bidder_a", "bidder_b"]) {
+  for (const role of BIDDER_ROLES) {
     const bRpc = runtime.nodes[role].rpcUrl;
     const bInfo = await rpc(bRpc, "node_info");
     const bPub = bInfo.pubkey;

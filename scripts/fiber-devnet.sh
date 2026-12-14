@@ -33,7 +33,7 @@ cmd_down() {
 }
 
 cmd_status() {
-  for port in 8114 28227 28228 28229; do
+  for port in 8114 28227 28228 28229 28230; do
     if curl -sSf -X POST "http://127.0.0.1:$port" -H 'Content-Type: application/json' \
       -d '{"id":1,"jsonrpc":"2.0","method":"node_info","params":[]}' >/dev/null 2>&1 || \
        curl -sSf -X POST "http://127.0.0.1:$port" -H 'Content-Type: application/json' \
@@ -78,13 +78,13 @@ cmd_up() {
 
   node "$ROOT_DIR/scripts/fund-devnet.mjs" prepare
 
-  for name in seller bidder_a bidder_b; do
+  for name in seller bidder_a bidder_b bidder_c; do
     FIBER_SECRET_KEY_PASSWORD="probe" RUST_LOG="info,fnn=info" \
       "$FNN_BIN" -d "$RUNTIME_DIR/nodes/$name" > "$RUNTIME_DIR/fnn-$name.log" 2>&1 &
     echo $! >> "$PID_FILE"
   done
 
-  for port in 28227 28228 28229; do
+  for port in 28227 28228 28229 28230; do
     for _ in $(seq 1 60); do
       if curl -sSf -X POST "http://127.0.0.1:$port" -H 'Content-Type: application/json' \
         -d '{"id":1,"jsonrpc":"2.0","method":"node_info","params":[]}' >/dev/null 2>&1; then
@@ -95,7 +95,7 @@ cmd_up() {
   done
 
   node "$ROOT_DIR/scripts/fund-devnet.mjs" channels
-  echo "Outbid 3-node Fiber devnet is UP (runtime: .fiber-runtime/runtime.json)."
+  echo "Outbid 4-node Fiber devnet is UP (runtime: .fiber-runtime/runtime.json)."
 }
 
 case "${1:-up}" in

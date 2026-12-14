@@ -1,5 +1,11 @@
-export type FiberNodeRole = "seller" | "bidder_a" | "bidder_b";
-export type BidderRole = "bidder_a" | "bidder_b";
+export type FiberNodeRole = "seller" | "bidder_a" | "bidder_b" | "bidder_c";
+export type BidderRole = "bidder_a" | "bidder_b" | "bidder_c";
+
+export const ALL_BIDDER_ROLES: readonly BidderRole[] = [
+  "bidder_a",
+  "bidder_b",
+  "bidder_c",
+] as const;
 
 export interface UdtTypeScript {
   code_hash: string;
@@ -23,9 +29,16 @@ export interface FiberRuntimeConfig {
   ckbExplorerBase?: string;
   udtSymbol: string;
   udtDecimals: number;
+  isOfficialRusd?: boolean;
   udtTypeScript: UdtTypeScript;
   fundingTxHash?: string;
-  nodes: Record<FiberNodeRole, FiberNodeEndpoint>;
+  fundingTxHashes?: string[];
+  nodes: {
+    seller: FiberNodeEndpoint;
+    bidder_a: FiberNodeEndpoint;
+    bidder_b: FiberNodeEndpoint;
+    bidder_c?: FiberNodeEndpoint;
+  };
   channels?: Record<
     string,
     {
@@ -71,8 +84,15 @@ export interface ChannelSnapshot {
   spendableDisplay: string;
 }
 
-export type PaymentRail = "FIBER_RUSD" | "FIBER_EXTERNAL" | "BTC_LN_CCH_SIM";
+export type PaymentRail = "FIBER_RUSD" | "FIBER_EXTERNAL";
 export type LotStatus = "LIVE" | "SETTLING" | "SETTLED";
+export type IncentiveMode = "classic" | "boost" | "supercharge" | "custom";
+export type FulfillmentType = "physical" | "digital";
+export type FulfillmentStatus =
+  | "AWAITING_DETAILS"
+  | "DETAILS_SUBMITTED"
+  | "READY_OR_SHIPPED"
+  | "COMPLETED";
 
 export type BidStatus =
   | "LOCKED"
@@ -85,12 +105,12 @@ export interface BidRecord {
   lotId: string;
   bidderRole: BidderRole | "external";
   bidderLabel: string;
+  sessionId?: string;
   amountUnits: string;
   amountDisplay: string;
   incrementUnits: string;
   incrementDisplay: string;
   rail: PaymentRail;
-  cchQuoteNote?: string;
   paymentHash: string;
   invoiceAddress: string;
   status: BidStatus;
@@ -127,16 +147,36 @@ export interface ClaimPass {
   lotTitle: string;
   winnerRole: BidderRole | "external";
   winnerLabel: string;
+  winnerSessionId?: string;
   winningAmountUnits: string;
   winningAmountDisplay: string;
   paymentHash: string;
   paymentPreimage: string;
+  manifestPayload: string;
   manifestSha256: string;
   settledAt: string;
   settleLatencyMs: number;
   totalRebatesDistributedDisplay: string;
   sellerNetProceedsDisplay: string;
   offlineVerifyFormula: string;
+}
+
+export interface FulfillmentRecord {
+  lotId: string;
+  type: FulfillmentType;
+  status: FulfillmentStatus;
+  redemptionCode: string;
+  redemptionQrDataUrl: string;
+  digitalAssetTitle?: string;
+  digitalUnlockCode?: string;
+  deliveryMethod?: "shipping" | "pickup";
+  recipientName?: string;
+  contactOrAddress?: string;
+  trackingOrPickupNote?: string;
+  submittedAt?: string;
+  dispatchedAt?: string;
+  redeemedAt?: string;
+  completedAt?: string;
 }
 
 export interface ExternalPendingBid {
@@ -161,14 +201,19 @@ export interface AuctionLot {
   sellerLocation: string;
   imageUrl: string;
   conditionBadge: string;
+  fulfillmentType: FulfillmentType;
+  digitalAssetTitle?: string;
   startPriceUnits: string;
   startPriceDisplay: string;
   minIncrementUnits: string;
   minIncrementDisplay: string;
-  rebateBps: number; // e.g., 1500 = 15% of bid increment
-  popcornWindowSecs: number; // e.g., 10s anti-snipe reset
+  incentiveMode: IncentiveMode;
+  rebateBps: number; // 0 = Classic, 500 = Boost (5%), 1500 = Supercharge (15%), custom 0..2500
+  maxRebateBudgetUnits: string | null;
+  maxRebateBudgetDisplay: string | null;
+  popcornWindowSecs: number;
   durationSecs: number;
-  endsAt: number | null; // epoch ms, starts ticking on first bid (or explicit start)
+  endsAt: number | null;
   status: LotStatus;
   currentLeaderBidId: string | null;
   currentPriceUnits: string;
@@ -180,7 +225,10 @@ export interface AuctionLot {
   bids: BidRecord[];
   rebates: RebateEntry[];
   claimPass: ClaimPass | null;
+  fulfillment: FulfillmentRecord | null;
   rivalBotEnabled: boolean;
+  externalPendingBids: ExternalPendingBid[];
+  /** Backwards-compatible alias for the most recently created external pending invoice. */
   externalPendingBid: ExternalPendingBid | null;
 }
 
@@ -193,6 +241,7 @@ export type RefusalCode =
 
 export interface RefusalResult {
   code: RefusalCode;
+  kind: "live_fiber_rpc" | "local_arithmetic_guard";
   title: string;
   passed: boolean;
   latencyMs: number;
@@ -200,6 +249,53 @@ export interface RefusalResult {
   rawFiberError?: string;
   proofDetails: Record<string, unknown>;
   executedAt: string;
+}
+
+export interface RoomSeatInfo {
+  role: BidderRole;
+  nodeLabel: string;
+  occupied: boolean;
+  sessionId?: string;
+  nickname: string;
+  lastSeenMs?: number;
+}
+
+export interface RoomReaction {
+  id: string;
+  emoji: string;
+  sender: string;
+  createdAtMs: number;
+}
+
+export interface RoomSnapshot {
+  code: string;
+  title: string;
+  hostHandle: string;
+  onlineCount: number;
+  spectatorCount: number;
+  activeLotId: string;
+  autoAdvanceEnabled: boolean;
+  nextAdvanceAt: number | null;
+  seats: RoomSeatInfo[];
+  recentReactions: RoomReaction[];
+}
+
+export interface ShowMetrics {
+  lotsListed: number;
+  lotsSold: number;
+  lotsLive: number;
+  uniqueBidders: number;
+  repeatBidders: number;
+  totalFundedBids: number;
+  grossSalesDisplay: string;
+  rebatesDistributedDisplay: string;
+  sellerNetProceedsDisplay: string;
+  unpaidWinningBids: number;
+  ordersPaid: number;
+  ordersDispatched: number;
+  ordersCompleted: number;
+  averageUnlockMs: number | null;
+  earnedRebatesByRole: Record<BidderRole, string>;
 }
 
 export interface AppSnapshot {
@@ -212,9 +308,15 @@ export interface AppSnapshot {
     udtCodeHash: string;
     udtArgs: string;
     fnnVersion: string;
+    assetKind: "official_rusd" | "testnet_xudt";
+    assetDisclosure: string;
     fundingTxHash?: string;
+    fundingTxHashes?: string[];
     ckbExplorerBase?: string;
+    bidderSeatsCount: number;
   };
+  room: RoomSnapshot;
+  showMetrics: ShowMetrics;
   lots: AuctionLot[];
   channels: ChannelSnapshot[];
   rpcLogs: RpcLogEntry[];

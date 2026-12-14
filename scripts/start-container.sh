@@ -45,7 +45,7 @@ if [[ "$MODE" == "testnet" ]]; then
 
   node "$APP_DIR/scripts/setup-testnet.mjs" fund
 
-  for role in seller bidder_a bidder_b; do
+  for role in seller bidder_a bidder_b bidder_c; do
     FIBER_SECRET_KEY_PASSWORD="${FIBER_SECRET_KEY_PASSWORD:-outbid-fly}" \
       RUST_LOG="info,fnn=info" \
       fnn -d "$OUTBID_TESTNET_DIR/nodes/$role" > "$OUTBID_TESTNET_DIR/fnn-$role.log" 2>&1 &
@@ -55,6 +55,7 @@ if [[ "$MODE" == "testnet" ]]; then
   wait_rpc 28227 node_info
   wait_rpc 28228 node_info
   wait_rpc 28229 node_info
+  wait_rpc 28230 node_info
 
   node "$APP_DIR/scripts/setup-testnet.mjs" channels
 
@@ -76,7 +77,7 @@ else
 
   node "$APP_DIR/scripts/fund-devnet.mjs" prepare
 
-  for role in seller bidder_a bidder_b; do
+  for role in seller bidder_a bidder_b bidder_c; do
     FIBER_SECRET_KEY_PASSWORD="probe" RUST_LOG="info,fnn=info" \
       fnn -d "$RUNTIME_DIR/nodes/$role" > "$RUNTIME_DIR/fnn-$role.log" 2>&1 &
     PIDS+=($!)
@@ -85,6 +86,7 @@ else
   wait_rpc 28227 node_info
   wait_rpc 28228 node_info
   wait_rpc 28229 node_info
+  wait_rpc 28230 node_info
 
   node "$APP_DIR/scripts/fund-devnet.mjs" channels
   export FIBER_RUNTIME_PATH="$RUNTIME_DIR/runtime.json"

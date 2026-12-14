@@ -20,17 +20,24 @@ const NODES = [
   },
   {
     name: "bidder_a",
-    label: "Judge Wallet (Node A)",
+    label: "Seat 1 (Node A)",
     privkey: "0x2222222222222222222222222222222222222222222222222222222222222222",
     fiberPort: 28342,
     rpcPort: 28228,
   },
   {
     name: "bidder_b",
-    label: "Rival Bidder (Node B)",
+    label: "Seat 2 (Node B)",
     privkey: "0x3333333333333333333333333333333333333333333333333333333333333333",
     fiberPort: 28343,
     rpcPort: 28229,
+  },
+  {
+    name: "bidder_c",
+    label: "Seat 3 (Node C)",
+    privkey: "0x4444444444444444444444444444444444444444444444444444444444444444",
+    fiberPort: 28344,
+    rpcPort: 28230,
   },
 ];
 
@@ -280,7 +287,7 @@ async function openDualFundedChannels() {
   const ONE = 100_000_000n;
   const hex = (n) => "0x" + BigInt(n).toString(16);
 
-  for (const name of ["bidder_a", "bidder_b"]) {
+  for (const name of ["bidder_a", "bidder_b", "bidder_c"]) {
     const bRpc = runtime.nodes[name].rpcUrl;
     const bInfo = await rpc(bRpc, "node_info");
     const bPub = bInfo.pubkey;
