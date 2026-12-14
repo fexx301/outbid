@@ -1,9 +1,13 @@
-# Outbid
+# Outbid — *Bid more. Lock less.*
 
-**Turn any group chat or live stream into a live multi-lot auction room where every accepted bid is already funded on Nervos Fiber Network.**
+**Outbid turns any group chat into a live auction house where every accepted bid is funded, losing bidders can immediately reuse their money, and sellers get paid when the hammer falls.**
+
+> **One `$25` testnet wallet. `$78` in cumulative funded bids. Four consecutive auctions. One winning purchase.**
+> *(Measured live on CKB Pudge Testnet `fnn v0.10.1` channels — cumulative sequential Hold Invoice volume where losing bids unlock for reuse, not simultaneous purchasing power or realized revenue. Reproducible JSON evidence package: [docs/evidence-4lot-pudge-testnet.json](docs/evidence-4lot-pudge-testnet.json).)*
 
 - **Live Hosted Demo (CKB Pudge Testnet · Fiber `v0.10.1`):** **[https://outbid-fiber.fly.dev](https://outbid-fiber.fly.dev)**
 - **Shareable Multiplayer Show Room:** **[https://outbid-fiber.fly.dev/drop/7K2P](https://outbid-fiber.fly.dev/drop/7K2P)**
+- **Live Reproducible Evidence Export API:** **[https://outbid-fiber.fly.dev/api/evidence/export](https://outbid-fiber.fly.dev/api/evidence/export)**
 - **Scaling Architecture & Operating Economics:** **[docs/ECONOMICS.md](docs/ECONOMICS.md)**
 - **Pudge Testnet xUDT (`RUSD` test asset) Mint & Funding TXs:** [0x7c696a3f…49d274d0](https://pudge.explorer.nervos.org/transaction/0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0) · [0xd4489185…bb86f1ae](https://pudge.explorer.nervos.org/transaction/0xd44891857b75fbd4fdcd4fbb8aea15bba482c4d4def8bee4b6b4ac25bb86f1ae)
 - **Dual-Funded Channel A (`Seat 1 · 25.00 ↔ 15.00 RUSD`):** [0x9ec2e652…4cbe6f9a](https://pudge.explorer.nervos.org/transaction/0x9ec2e65256a29c6a2fdd1f26ad6ac5ebf7ff0612235c15607a42ce864cbe6f9a)
@@ -45,7 +49,7 @@ Every interactive feature in the hosted application runs live against real `fnn 
 | Seller-controlled outbid rebates | **LIVE (SETTLED AT HAMMER)** | Rebates (`Classic 0%`, `Boost 5%`, `Supercharge 15%`, or `Custom` with an optional dollar budget cap) **accrue** when a bidder is outbid and **settle over Fiber at hammer strike** (`send_payment` invoice or `keysend: true`, `0x0` observed direct-channel fee). |
 | Seller-signed receipt & fulfillment | **LIVE** | `settle_invoice` reveals the 32-byte `payment_preimage`, and the seller's persisted **ECDSA P-256** key signs the canonical manifest (`lotId`, `seller`, `winner`, `amount`, `paymentHash`, `redemptionCode`, `settledAt`). The browser independently verifies all three offline via WebCrypto (`SHA-256(preimage)`, `SHA-256(manifest)`, and `ECDSA-P256` signature) and exports a portable `.json` receipt. Digital drops unlock an instant downloadable verified SVG Collector Pass; physical drops flow through `Paid → Details Submitted → Shipped / Pickup QR → Completed` persisted atomically to `/data/state.json`. |
 | Cross-lot Outbid Autopilot | **LIVE (DETERMINISTIC)** | Zero-LLM deterministic purchasing-power manager: seated bidders set per-lot maximums (combined targets may exceed wallet balance) under one hard spending cap & max-wins limit. When outbid, released Fiber liquidity automatically funds counter-bids or upcoming lots. |
-| Event-derived seller analytics | **LIVE (ZERO HARDCODED METRICS)** | `unpaidWinningBids` and `settlementRatePct` are derived directly from actual `settle_invoice` outcomes; `repeatBidders` counts strictly distinct human participants bidding across `>= 2` distinct lots (excluding Auto-Rival bot bids); Fiber Liquidity Reuse tracks peak funded volume per `$25` seat. |
+| Event-derived seller & buyer analytics | **LIVE (ZERO HARDCODED METRICS)** | `unpaidWinningBids` and `settlementRatePct` are derived directly from actual `settle_invoice` outcomes; `manualBidsCount`, `autopilotBidsCount`, and `botBidsCount` (Auto-Rival) are reported separately; `repeatBidders` counts strictly distinct human-controlled accounts bidding across `>= 2` distinct lots; Fiber Liquidity Reuse divides cumulative volume by each wallet's **actual captured starting channel balance** (never hardcoded), and `GET /api/evidence/export` exports the full verifiable show audit log. |
 | Adversarial Refusal Suite | **3 LIVE RPC + 1 LOCAL GUARD** | 3 probes execute directly against live `fnn v0.10.1` nodes (`Invoice is still open`, `Hash mismatch` + refund, parallel `Promise.all` race `InvoiceCancelled`). The 4th check (`INCREMENT_BELOW_REBATE_FLOOR`) is a **local pre-invoice arithmetic guard** verifying sub-minimum rejection and single-party self-outbid net loss (it does not claim to rule out every multi-party collusion game). |
 | Native video hosting & carrier APIs | **OUT OF SCOPE** | Outbid embeds alongside IG Live, TikTok, YouTube, or Discord via `?view=overlay` rather than competing with video platforms, and tracks seller shipping notes / in-person pickup QR codes without third-party courier webhooks. |
 

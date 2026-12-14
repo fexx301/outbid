@@ -700,6 +700,8 @@ describe("Outbid deterministic auction invariants", () => {
       assert.equal(before.uniqueBidders, 1, "Auto-Rival bot must be excluded from human uniqueBidders");
       assert.equal(before.repeatBidders, 0, "2 bids on 1 lot must NOT count as cross-lot repeat bidder");
       assert.equal(before.returningParticipationPct, 0);
+      assert.equal(before.manualBidsCount, 2);
+      assert.equal(before.autopilotBidsCount, 0);
       assert.equal(before.humanFundedBids, 2);
       assert.equal(before.botBidsCount, 1);
       assert.equal(before.settlementAttempts, 0);
@@ -723,7 +725,7 @@ describe("Outbid deterministic auction invariants", () => {
     const dec = 8;
     const balances: Record<string, bigint> = {
       bidder_a: parseUsdToUnits(25, dec),
-      bidder_b: parseUsdToUnits(50, dec),
+      bidder_b: parseUsdToUnits(40, dec), // Intentionally NOT $25 to verify captured starting balances!
     };
     const lockedByHash = new Map<string, { role: string; amount: bigint }>();
 
@@ -733,6 +735,7 @@ describe("Outbid deterministic auction invariants", () => {
         udtSymbol: "RUSD",
         udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
       },
+      fnnVersion: "0.10.1",
       bidderRoles: ["bidder_a", "bidder_b"],
       hasBidder: (r: string) => r === "bidder_a" || r === "bidder_b",
       getNodeLabel: (r: string) => (r === "bidder_a" ? "Seat 1" : "Seat 2"),
@@ -746,6 +749,10 @@ describe("Outbid deterministic auction invariants", () => {
           return {
             role,
             label: role,
+            localUnits: balances[role].toString(),
+            localDisplay: formatUnits(balances[role], dec),
+            offeredTlcUnits: locked.toString(),
+            offeredTlcDisplay: formatUnits(locked, dec),
             spendableUnits: spendable.toString(),
             spendableDisplay: formatUnits(spendable, dec),
           };
@@ -891,12 +898,43 @@ describe("Outbid deterministic auction invariants", () => {
       assert.equal(plan.enabled, false, "Autopilot auto-pauses cleanly after hitting maxWins=1");
       assert.equal(plan.bidsPlacedCount, 5); // $10 + $14 + $8 + $12 + $6 = $50 funded from $25 wallet!
 
-      // Check Tobi ($74) + Ada ($50) = $124.00 total funded show volume across all 4 lots!
+      // Check Tobi ($74 manual from $40 captured start = 1.85x) & Ada ($50 autopilot from $25 captured start = 2.00x)
       const metrics = engine.getShowMetrics();
       assert.equal(metrics.totalFundedVolumeDisplay, "124.00");
+      assert.equal(metrics.manualBidsCount, 4);
+      assert.equal(metrics.autopilotBidsCount, 5);
+      assert.equal(metrics.botBidsCount, 0);
       assert.equal(metrics.peakBidderVolumeDisplay, "74.00");
-      assert.equal(metrics.liquidityReuseMultiplier, 2.96);
-      assert.equal(metrics.repeatBidders, 2); // Both Ada & Tobi participated across all lots!
+      assert.equal(metrics.startingSeatBalanceDisplay, "40.00", "Must use actual captured $40 starting balance, never hardcoded $25");
+      assert.equal(metrics.liquidityReuseMultiplier, 1.85);
+      assert.equal(metrics.repeatBidders, 2);
+
+      // Verify per-seat BuyerSpendingSummary & downloadable Show Evidence reconciliation
+      const buyerSummaries = engine.getBuyerSeatSummaries();
+      assert.equal(buyerSummaries.bidder_a.startingBalanceDisplay, "25.00");
+      assert.equal(buyerSummaries.bidder_a.totalFundedVolumeDisplay, "50.00");
+      assert.equal(buyerSummaries.bidder_a.liquidityReuseMultiplier, 2);
+      assert.equal(buyerSummaries.bidder_a.autopilotBidsCount, 5);
+      assert.equal(buyerSummaries.bidder_a.manualBidsCount, 0);
+      assert.equal(buyerSummaries.bidder_a.successfulReleasesCount, 4);
+      assert.equal(buyerSummaries.bidder_a.itemsWonCount, 1);
+      assert.equal(buyerSummaries.bidder_a.purchasesSpentDisplay, "6.00");
+
+      const channelsNow = await stubCluster.getChannelSnapshots();
+      const evidence = engine.buildShowEvidencePackage({
+        channels: channelsNow as unknown as Parameters<typeof engine.buildShowEvidencePackage>[0]["channels"],
+        roomCode: "7K2P",
+        roomTitle: "Friday Night Collectibles",
+        hostHandle: "@karta.jakarta",
+      });
+      assert.equal(evidence.schema, "outbid-show-evidence/v1");
+      assert.equal(evidence.chronologicalBids.length, 9);
+      assert.equal(evidence.successfulReleases.length, 5);
+      assert.equal(evidence.settlementReceipts.length, 1);
+      const adaRecon = evidence.balanceReconciliation.find((r) => r.role === "bidder_a");
+      assert.equal(adaRecon?.reconciled, true);
+      assert.equal(adaRecon?.startingBalanceDisplay, "25.00");
+      assert.equal(adaRecon?.actualFinalLocalDisplay, "19.00");
     } finally {
       detach();
       autopilot.dispose();
