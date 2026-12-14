@@ -129,7 +129,9 @@ export function encodeCustomRecords(
 }
 
 export function isValidFiberPubkey(val: string): boolean {
-  return /^0x0[23][0-9a-fA-F]{64}$/.test(val.trim());
+  // fnn v0.10.1 node_info returns bare 66-hex compressed secp256k1 pubkeys (02.../03...),
+  // and send_payment accepts both bare and 0x-prefixed forms (verified live on Pudge Testnet).
+  return /^(0x)?0[23][0-9a-fA-F]{64}$/.test(val.trim());
 }
 
 export function classifyRebateTarget(

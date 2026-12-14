@@ -553,7 +553,7 @@ export function LotStage({
                       type="text"
                       value={externalRebateTarget}
                       onChange={(e) => setExternalRebateTarget(e.target.value)}
-                      placeholder="Optional: 0x02... Fiber pubkey (keysend) or fibt... invoice"
+                      placeholder="Optional: 02.../0x02... Fiber pubkey (keysend) or fibt... invoice"
                       className="w-full rounded-md border border-white/[0.1] bg-[#121215] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
                     />
                   </div>

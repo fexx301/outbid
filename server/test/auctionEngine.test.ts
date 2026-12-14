@@ -208,11 +208,13 @@ describe("Outbid deterministic auction invariants", () => {
   });
 
   it("classifies External QR return pubkeys (keysend) vs Fiber invoices and rejects malformed targets", () => {
-    const pubkey = "0x02" + "ab".repeat(32);
+    const barePubkey = "03" + "ef".repeat(32);
+    const prefixedPubkey = "0x02" + "ab".repeat(32);
     const inv = "fibt12000000001p26498vrt58czxzat8almj8f3uxghv5hr";
 
     assert.equal(classifyRebateTarget(""), null);
-    assert.deepEqual(classifyRebateTarget(pubkey), { target: pubkey, kind: "keysend" });
+    assert.deepEqual(classifyRebateTarget(barePubkey), { target: barePubkey, kind: "keysend" });
+    assert.deepEqual(classifyRebateTarget(prefixedPubkey), { target: prefixedPubkey, kind: "keysend" });
     assert.deepEqual(classifyRebateTarget(inv), { target: inv, kind: "invoice" });
     assert.throws(() => classifyRebateTarget("not-a-pubkey-or-invoice"));
   });
