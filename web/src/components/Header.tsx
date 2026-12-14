@@ -2,7 +2,6 @@ import {
   Broadcast,
   DeviceMobile,
   Flask,
-  Gavel,
   Plus,
   QrCode,
   User,
@@ -10,6 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import type { AppSnapshot, BidderRole } from "../api";
 import type { ViewMode } from "./ConsumerOverlayView";
+import { OutbidLogo } from "./OutbidLogo";
 
 export type ActivePersona = BidderRole | "external";
 
@@ -36,9 +36,7 @@ export function Header({
     <header className="sticky top-0 z-30 h-16 border-b border-white/[0.08] bg-[#0A0A0B]/95 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400">
-            <Gavel size={19} weight="bold" />
-          </div>
+          <OutbidLogo size={36} className="shrink-0" />
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-[17px] font-semibold tracking-tight text-white">
               Outbid
