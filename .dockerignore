@@ -1,0 +1,10 @@
+node_modules
+dist
+web/dist
+.fiber-runtime
+.fiber-bin
+.env
+.env.*
+.git
+*.log
+.DS_Store
