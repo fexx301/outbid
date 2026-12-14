@@ -10,6 +10,7 @@ import {
   computePopcornEndsAt,
 } from "../src/engine/auctionEngine.js";
 import { RivalAutoBidder } from "../src/engine/rivalBot.js";
+import { RoomManager } from "../src/engine/roomSessions.js";
 import {
   loadPersistedState,
   savePersistedStateAtomic,
@@ -143,9 +144,10 @@ describe("Outbid deterministic auction invariants", () => {
   it("persists created drops and settled Claim Passes atomically across engine restarts", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-state-"));
     const stateFile = path.join(tmpDir, "state.json");
-    const stubCluster = {
-      config: { udtDecimals: 8, udtSymbol: "RUSD" },
-    } as unknown as FiberCluster;
+      const stubCluster = {
+        config: { udtDecimals: 8, udtSymbol: "RUSD" },
+        bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      } as unknown as FiberCluster;
 
     try {
       const engine1 = new AuctionEngine(stubCluster, { stateFilePath: stateFile });
@@ -175,6 +177,7 @@ describe("Outbid deterministic auction invariants", () => {
         winningAmountDisplay: "16.00",
         paymentHash: "0x" + "11".repeat(32),
         paymentPreimage: "0x" + "22".repeat(32),
+        manifestPayload: "{\"lotId\":\"holo-dragon-96\"}",
         manifestSha256: "0x" + "33".repeat(32),
         settledAt: new Date().toISOString(),
         settleLatencyMs: 6.1,
@@ -313,6 +316,225 @@ describe("Outbid deterministic auction invariants", () => {
       assert.equal(settled.rebates[0].payoutMode, "keysend");
       assert.equal(settled.claimPass?.totalRebatesDistributedDisplay, "0.30");
       assert.equal(settled.claimPass?.sellerNetProceedsDisplay, "13.70");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("allocates 3 independent multiplayer bidder seats, routes 4th visitor to spectator, and protects leading seats from stale pruning", () => {
+    const room = new RoomManager({
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      initialLotId: "holo-dragon-96",
+    });
+    const t0 = 1_700_000_000_000;
+    const ada = room.join({ nickname: "Ada", nowMs: t0 });
+    const tobi = room.join({ nickname: "Tobi", nowMs: t0 + 100 });
+    const femi = room.join({ nickname: "Femi", nowMs: t0 + 200 });
+    const fourth = room.join({ nickname: "Maya", nowMs: t0 + 300 });
+
+    assert.equal(ada.seat, "bidder_a");
+    assert.equal(tobi.seat, "bidder_b");
+    assert.equal(femi.seat, "bidder_c");
+    assert.equal(fourth.seat, "spectator");
+    assert.equal(room.getActiveHumanSeatCount(t0 + 400), 3);
+
+    // After 4 minutes idle, Seat 1 is protected because bidder_a is leading, while Seat 2 is reclaimed
+    const newcomer = room.join({
+      nickname: "Sora",
+      nowMs: t0 + 240_000,
+      protectedRoles: new Set(["bidder_a"]),
+    });
+    assert.equal(newcomer.seat, "bidder_b");
+    assert.equal(room.getNicknameForRole("bidder_a", "fallback"), "Ada");
+  });
+
+  it("enforces seller-controlled incentive modes and max rebate budget cap", () => {
+    const jump = parseUsdToUnits(4);
+    assert.equal(formatUnits(computeOutbidRebate(jump, 0)), "0.00"); // Classic
+    assert.equal(formatUnits(computeOutbidRebate(jump, 500)), "0.20"); // Boost 5%
+    assert.equal(formatUnits(computeOutbidRebate(jump, 1500)), "0.60"); // Supercharge 15%
+    // Budget cap clamps a $0.60 rebate down to $0.25 remaining
+    assert.equal(
+      formatUnits(computeOutbidRebate(jump, 1500, parseUsdToUnits(0.25))),
+      "0.25"
+    );
+    assert.equal(
+      formatUnits(computeOutbidRebate(jump, 1500, 0n)),
+      "0.00"
+    );
+  });
+
+  it("keeps multiple concurrent External QR hold invoices active simultaneously without overwriting earlier QRs", async () => {
+    let invoiceSeq = 0;
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      clients: {
+        seller: {
+          newHoldInvoice: async ({ paymentHash }: { paymentHash: string }) => {
+            invoiceSeq++;
+            return {
+              result: {
+                invoice_address: `fibt12concurrent${invoiceSeq}${"a".repeat(24)}`,
+                invoice: { currency: "Fibt", amount: "0x1", data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] } },
+              },
+              durationMs: 2,
+            };
+          },
+          getInvoice: async () => ({ status: "Open" }),
+          cancelInvoice: async () => ({ result: {}, durationMs: 1 }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+    try {
+      await engine.createExternalHoldBid({ lotId: "holo-dragon-96", amountUsd: 10, bidderLabel: "Wallet 1" });
+      await engine.createExternalHoldBid({ lotId: "holo-dragon-96", amountUsd: 12, bidderLabel: "Wallet 2" });
+      await engine.createExternalHoldBid({ lotId: "holo-dragon-96", amountUsd: 14, bidderLabel: "Wallet 3" });
+
+      const lot = engine.getLot("holo-dragon-96");
+      assert.equal(lot.externalPendingBids.length, 3);
+      assert.deepEqual(
+        lot.externalPendingBids.map((b) => b.bidderLabel),
+        ["Wallet 3", "Wallet 2", "Wallet 1"]
+      );
+    } finally {
+      engine.stopClock();
+    }
+  });
+
+  it("completes physical & digital post-hammer fulfillment, verifies manifest hash, and derives accurate show metrics", async () => {
+    const winPhys = generateHoldSecret();
+    const winDig = generateHoldSecret();
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      clients: {
+        seller: {
+          settleInvoice: async () => ({ result: {}, durationMs: 6 }),
+        },
+        bidder_a: {
+          waitPaymentTerminal: async (hash: string) => ({
+            payment: {
+              payment_hash: hash,
+              payment_preimage: hash === winPhys.paymentHash ? winPhys.paymentPreimage : winDig.paymentPreimage,
+              status: "Success",
+              fee: "0x0",
+            },
+            elapsedMs: 5,
+          }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-fulfill-"));
+    const sf = path.join(tmpDir, "state.json");
+    try {
+      const seedEngine = new AuctionEngine(stubCluster, { stateFilePath: null });
+      const phys = seedEngine.getLot("holo-dragon-96");
+      phys.bids.push({
+        id: "b-phys-1",
+        lotId: phys.id,
+        bidderRole: "bidder_a",
+        bidderLabel: "Ada",
+        sessionId: "sess-ada",
+        amountUnits: parseUsdToUnits(14).toString(),
+        amountDisplay: "14.00",
+        incrementUnits: "0",
+        incrementDisplay: "0.00",
+        rail: "FIBER_RUSD",
+        paymentHash: winPhys.paymentHash,
+        invoiceAddress: "fibt14...",
+        status: "LOCKED",
+        lockLatencyMs: 25,
+        rebateAccruedUnits: "0",
+        rebateAccruedDisplay: "0.00",
+        createdAt: new Date().toISOString(),
+      });
+      phys.currentLeaderBidId = "b-phys-1";
+      phys.currentPriceUnits = parseUsdToUnits(14).toString();
+      phys.currentPriceDisplay = "14.00";
+
+      const dig = seedEngine.getLot("fiber-vip-pass-01");
+      dig.bids.push({
+        id: "b-dig-1",
+        lotId: dig.id,
+        bidderRole: "bidder_a",
+        bidderLabel: "Ada",
+        sessionId: "sess-ada",
+        amountUnits: parseUsdToUnits(8).toString(),
+        amountDisplay: "8.00",
+        incrementUnits: "0",
+        incrementDisplay: "0.00",
+        rail: "FIBER_RUSD",
+        paymentHash: winDig.paymentHash,
+        invoiceAddress: "fibt8...",
+        status: "LOCKED",
+        lockLatencyMs: 20,
+        rebateAccruedUnits: "0",
+        rebateAccruedDisplay: "0.00",
+        createdAt: new Date().toISOString(),
+      });
+      dig.currentLeaderBidId = "b-dig-1";
+      dig.currentPriceUnits = parseUsdToUnits(8).toString();
+      dig.currentPriceDisplay = "8.00";
+
+      savePersistedStateAtomic(sf, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        lots: seedEngine.getLots(),
+        preimages: {
+          [winPhys.paymentHash]: winPhys.paymentPreimage,
+          [winDig.paymentHash]: winDig.paymentPreimage,
+        },
+        lastRefusals: [],
+      });
+
+      const engine = new AuctionEngine(stubCluster, { stateFilePath: sf });
+      const settledPhys = await engine.settleLot("holo-dragon-96");
+      assert.equal(settledPhys.fulfillment?.status, "AWAITING_DETAILS");
+      assert.ok(settledPhys.fulfillment?.redemptionCode.startsWith("OB-"));
+      assert.ok(settledPhys.claimPass?.manifestPayload);
+      assert.equal(engine.getNextLiveLotId("holo-dragon-96"), "walkman-wm94");
+
+      // Physical fulfillment workflow
+      engine.submitFulfillmentDetails("holo-dragon-96", {
+        deliveryMethod: "pickup",
+        recipientName: "Ada",
+        contactOrAddress: "@ada_tcg",
+      });
+      assert.equal(engine.getLot("holo-dragon-96").fulfillment?.status, "DETAILS_SUBMITTED");
+      engine.dispatchFulfillment("holo-dragon-96", "Ready at booth B2");
+      assert.equal(engine.getLot("holo-dragon-96").fulfillment?.status, "READY_OR_SHIPPED");
+      assert.throws(() => engine.redeemFulfillmentCode("holo-dragon-96", "OB-WRONG"));
+      engine.redeemFulfillmentCode("holo-dragon-96", settledPhys.fulfillment!.redemptionCode);
+      assert.equal(engine.getLot("holo-dragon-96").fulfillment?.status, "COMPLETED");
+
+      // Digital lot unlocks instant delivery immediately on hammer
+      const settledDig = await engine.settleLot("fiber-vip-pass-01");
+      assert.equal(settledDig.fulfillment?.type, "digital");
+      assert.equal(settledDig.fulfillment?.status, "READY_OR_SHIPPED");
+      assert.ok(settledDig.fulfillment?.digitalUnlockCode?.startsWith("FIBER-"));
+
+      // Show metrics accurately reconcile both sales + repeat bidder count
+      const metrics = engine.getShowMetrics();
+      assert.equal(metrics.lotsSold, 2);
+      assert.equal(metrics.uniqueBidders, 1);
+      assert.equal(metrics.repeatBidders, 1);
+      assert.equal(metrics.grossSalesDisplay, "22.00");
+      assert.equal(metrics.unpaidWinningBids, 0);
+      assert.equal(metrics.ordersPaid, 2);
+      assert.equal(metrics.ordersDispatched, 2);
+      assert.equal(metrics.ordersCompleted, 1);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

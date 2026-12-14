@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Zero-ghost live flash auctions on Nervos Fiber Network: Hold-Invoice bids, ~17ms outbid unlocks, and Bid-to-Earn stablecoin micro-rebates.",
+  "description": "Live multiplayer flash auction rooms on Nervos Fiber Network: funded Hold-Invoice bids, fast off-chain principal release, seller-controlled outbid rebates, continuous multi-lot shows, and post-hammer fulfillment.",
   "scripts": {
     "dev:server": "tsx watch server/src/index.ts",
     "dev:web": "vite web --port 5173",
