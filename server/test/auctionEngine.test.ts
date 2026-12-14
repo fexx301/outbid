@@ -16,6 +16,7 @@ import {
 } from "../src/engine/persistence.js";
 import type { FiberCluster } from "../src/fiber/channels.js";
 import {
+  classifyRebateTarget,
   encodeCustomRecords,
   formatUnits,
   generateHoldSecret,
@@ -201,6 +202,115 @@ describe("Outbid deterministic auction invariants", () => {
       savePersistedStateAtomic(stateFile, raw);
       const recovered = loadPersistedState(stateFile);
       assert.equal(recovered?.lots[0].status, "LIVE");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies External QR return pubkeys (keysend) vs Fiber invoices and rejects malformed targets", () => {
+    const pubkey = "0x02" + "ab".repeat(32);
+    const inv = "fibt12000000001p26498vrt58czxzat8almj8f3uxghv5hr";
+
+    assert.equal(classifyRebateTarget(""), null);
+    assert.deepEqual(classifyRebateTarget(pubkey), { target: pubkey, kind: "keysend" });
+    assert.deepEqual(classifyRebateTarget(inv), { target: inv, kind: "invoice" });
+    assert.throws(() => classifyRebateTarget("not-a-pubkey-or-invoice"));
+  });
+
+  it("streams live Fiber keysend rebate at hammer strike for outbid external bidders with a return pubkey", async () => {
+    const keysendCalls: Array<{ targetPubkey: string; amountUnits: bigint }> = [];
+    const extPubkey = "0x03" + "cd".repeat(32);
+    const winSecret = generateHoldSecret();
+    const ksHash = "0x" + "99".repeat(32);
+
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      clients: {
+        seller: {
+          settleInvoice: async () => ({ result: {}, durationMs: 5 }),
+          sendKeysendPayment: async (opts: { targetPubkey: string; amountUnits: bigint }) => {
+            keysendCalls.push({ targetPubkey: opts.targetPubkey, amountUnits: opts.amountUnits });
+            return { result: { payment_hash: ksHash, status: "Inflight", fee: "0x0" }, durationMs: 12 };
+          },
+          waitPaymentTerminal: async () => ({
+            payment: { payment_hash: ksHash, status: "Success", fee: "0x0" },
+            elapsedMs: 14,
+          }),
+        },
+        bidder_a: {
+          waitPaymentTerminal: async () => ({
+            payment: {
+              payment_hash: winSecret.paymentHash,
+              payment_preimage: winSecret.paymentPreimage,
+              status: "Success",
+              fee: "0x0",
+            },
+            elapsedMs: 8,
+          }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+    const lot = engine.getLot("holo-dragon-96");
+    const winBidId = "win-bid-1";
+    lot.bids.push({
+      id: winBidId,
+      lotId: lot.id,
+      bidderRole: "bidder_a",
+      bidderLabel: "Judge Wallet (Node A)",
+      amountUnits: parseUsdToUnits(14).toString(),
+      amountDisplay: "14.00",
+      incrementUnits: parseUsdToUnits(2).toString(),
+      incrementDisplay: "2.00",
+      rail: "FIBER_RUSD",
+      paymentHash: winSecret.paymentHash,
+      invoiceAddress: "fibt14...",
+      status: "LOCKED",
+      lockLatencyMs: 30,
+      rebateAccruedUnits: "0",
+      rebateAccruedDisplay: "0.00",
+      createdAt: new Date().toISOString(),
+    });
+    lot.currentLeaderBidId = winBidId;
+    lot.currentPriceUnits = parseUsdToUnits(14).toString();
+    lot.currentPriceDisplay = "14.00";
+    lot.rebates.push({
+      id: "ext-reb-1",
+      lotId: lot.id,
+      bidId: "ext-bid-1",
+      bidderRole: "external",
+      bidderLabel: "External Fiber Wallet",
+      amountUnits: parseUsdToUnits(0.3).toString(),
+      amountDisplay: "0.30",
+      fromBidJumpDisplay: "$12.00 -> $14.00",
+      status: "ACCRUED",
+      rebateTarget: extPubkey,
+    });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-ks-"));
+    const sf = path.join(tmpDir, "state.json");
+    try {
+      savePersistedStateAtomic(sf, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        lots: [lot],
+        preimages: { [winSecret.paymentHash]: winSecret.paymentPreimage },
+        lastRefusals: [],
+      });
+      const reloaded = new AuctionEngine(stubCluster, { stateFilePath: sf });
+      const settled = await reloaded.settleLot("holo-dragon-96");
+      assert.equal(settled.status, "SETTLED");
+      assert.equal(keysendCalls.length, 1);
+      assert.equal(keysendCalls[0].targetPubkey, extPubkey);
+      assert.equal(formatUnits(keysendCalls[0].amountUnits), "0.30");
+      assert.equal(settled.rebates[0].status, "PAID");
+      assert.equal(settled.rebates[0].payoutMode, "keysend");
+      assert.equal(settled.claimPass?.totalRebatesDistributedDisplay, "0.30");
+      assert.equal(settled.claimPass?.sellerNetProceedsDisplay, "13.70");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

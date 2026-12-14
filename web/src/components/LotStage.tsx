@@ -59,6 +59,7 @@ export function LotStage({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedInv, setCopiedInv] = useState(false);
+  const [externalRebateTarget, setExternalRebateTarget] = useState("");
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now() + clockOffsetMs), 100);
@@ -131,6 +132,7 @@ export function LotStage({
           lotId: lot.id,
           amountUsd: targetBidUsd,
           bidderLabel: "External Fiber Wallet",
+          rebateTarget: externalRebateTarget.trim() || undefined,
         });
       } else {
         const res = await placeBid({
@@ -522,6 +524,41 @@ export function LotStage({
                   </div>
                 )}
 
+                {/* External wallet return pubkey (keysend) or receive invoice for 15% Bid-to-Earn rebates */}
+                {persona === "external" && (
+                  <div className="space-y-1.5 rounded-lg border border-white/[0.08] bg-[#0A0A0B] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="external-rebate-target"
+                        className="text-[11px] font-medium text-zinc-300"
+                      >
+                        Return Pubkey (Keysend) or Invoice · 15% Outbid Rebate
+                      </label>
+                      {channels.find((c) => c.role === "bidder_b")?.pubkey && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExternalRebateTarget(
+                              channels.find((c) => c.role === "bidder_b")?.pubkey ?? ""
+                            )
+                          }
+                          className="font-mono text-[10px] text-emerald-400 hover:underline"
+                        >
+                          Use Node B Pubkey
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="external-rebate-target"
+                      type="text"
+                      value={externalRebateTarget}
+                      onChange={(e) => setExternalRebateTarget(e.target.value)}
+                      placeholder="Optional: 0x02... Fiber pubkey (keysend) or fibt... invoice"
+                      className="w-full rounded-md border border-white/[0.1] bg-[#121215] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
+                    />
+                  </div>
+                )}
+
                 {/* Quick step selector */}
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-zinc-400">Select bid jump</span>
@@ -593,6 +630,13 @@ export function LotStage({
                       <div className="truncate font-mono text-[11px] text-zinc-400">
                         {lot.externalPendingBid.invoiceAddress}
                       </div>
+                      {lot.externalPendingBid.rebateTarget && (
+                        <div className="font-mono text-[10px] text-emerald-400">
+                          {lot.externalPendingBid.rebateTargetKind === "keysend"
+                            ? `Keysend Rebate Armed → ${lot.externalPendingBid.rebateTarget.slice(0, 14)}...`
+                            : "Return Invoice Rebate Armed"}
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={async () => {

@@ -69,6 +69,7 @@ export function createExternalInvoice(opts: {
   lotId: string;
   amountUsd: number;
   bidderLabel?: string;
+  rebateTarget?: string;
 }) {
   return jsonReq<{
     ok: true;
@@ -78,6 +79,7 @@ export function createExternalInvoice(opts: {
     body: JSON.stringify({
       amountUsd: opts.amountUsd,
       bidderLabel: opts.bidderLabel,
+      rebateTarget: opts.rebateTarget,
     }),
   });
 }

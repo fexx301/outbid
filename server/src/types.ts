@@ -100,6 +100,7 @@ export interface BidRecord {
   failedError?: string;
   rebateAccruedUnits: string;
   rebateAccruedDisplay: string;
+  rebateTarget?: string;
   createdAt: string;
 }
 
@@ -112,7 +113,9 @@ export interface RebateEntry {
   amountUnits: string;
   amountDisplay: string;
   fromBidJumpDisplay: string;
-  status: "ACCRUED" | "PAID" | "SKIPPED_EXTERNAL" | "FAILED";
+  status: "ACCRUED" | "PAID" | "UNCLAIMED_EXTERNAL" | "FAILED";
+  payoutMode?: "invoice" | "keysend";
+  rebateTarget?: string;
   paymentHash?: string;
   paidLatencyMs?: number;
   feeUnits?: string;
@@ -144,6 +147,8 @@ export interface ExternalPendingBid {
   paymentHash: string;
   invoiceAddress: string;
   qrDataUrl: string;
+  rebateTarget?: string;
+  rebateTargetKind?: "keysend" | "invoice";
   createdAt: string;
 }
 

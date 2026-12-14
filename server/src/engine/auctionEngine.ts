@@ -11,6 +11,7 @@ import type {
   RefusalResult,
 } from "../types.js";
 import {
+  classifyRebateTarget,
   encodeCustomRecords,
   FiberRpcError,
   formatUnits,
@@ -454,6 +455,8 @@ export class AuctionEngine {
           ).toString();
           prevLeader.rebateAccruedDisplay = formatUnits(prevLeader.rebateAccruedUnits, dec);
 
+          const canPayExternal =
+            prevLeader.bidderRole !== "external" || Boolean(prevLeader.rebateTarget);
           outbidRebate = {
             id: crypto.randomUUID(),
             lotId: lot.id,
@@ -463,7 +466,8 @@ export class AuctionEngine {
             amountUnits: rebateUnits.toString(),
             amountDisplay: formatUnits(rebateUnits, dec),
             fromBidJumpDisplay: `$${prevLeader.amountDisplay} -> $${amountDisplay}`,
-            status: prevLeader.bidderRole === "external" ? "SKIPPED_EXTERNAL" : "ACCRUED",
+            status: canPayExternal ? "ACCRUED" : "UNCLAIMED_EXTERNAL",
+            rebateTarget: prevLeader.rebateTarget,
           };
           lot.rebates.unshift(outbidRebate);
           const totalReb = BigInt(lot.totalLockedRebatesUnits) + rebateUnits;
@@ -532,11 +536,13 @@ export class AuctionEngine {
     lotId: string;
     amountUsd: number;
     bidderLabel?: string;
+    rebateTarget?: string;
   }): Promise<AuctionLot> {
     const lot = this.getLot(opts.lotId);
     if (lot.status !== "LIVE") {
       throw new Error(`Lot ${lot.id} is ${lot.status}`);
     }
+    const classifiedTarget = classifyRebateTarget(opts.rebateTarget);
     const dec = this.cluster.config.udtDecimals;
     const amountUnits = parseUsdToUnits(opts.amountUsd, dec);
     const minRequired = BigInt(lot.nextMinBidUnits);
@@ -581,6 +587,8 @@ export class AuctionEngine {
       paymentHash,
       invoiceAddress: inv.invoice_address,
       qrDataUrl,
+      rebateTarget: classifiedTarget?.target,
+      rebateTargetKind: classifiedTarget?.kind,
       createdAt: new Date().toISOString(),
     };
 
@@ -671,6 +679,8 @@ export class AuctionEngine {
             BigInt(prevLeader.rebateAccruedUnits) + rebateUnits
           ).toString();
           prevLeader.rebateAccruedDisplay = formatUnits(prevLeader.rebateAccruedUnits, dec);
+          const canPayPrev =
+            prevLeader.bidderRole !== "external" || Boolean(prevLeader.rebateTarget);
           lot.rebates.unshift({
             id: crypto.randomUUID(),
             lotId: lot.id,
@@ -680,7 +690,8 @@ export class AuctionEngine {
             amountUnits: rebateUnits.toString(),
             amountDisplay: formatUnits(rebateUnits, dec),
             fromBidJumpDisplay: `$${prevLeader.amountDisplay} -> $${pending.amountDisplay}`,
-            status: prevLeader.bidderRole === "external" ? "SKIPPED_EXTERNAL" : "ACCRUED",
+            status: canPayPrev ? "ACCRUED" : "UNCLAIMED_EXTERNAL",
+            rebateTarget: prevLeader.rebateTarget,
           });
           const totalReb = BigInt(lot.totalLockedRebatesUnits) + rebateUnits;
           lot.totalLockedRebatesUnits = totalReb.toString();
@@ -704,6 +715,7 @@ export class AuctionEngine {
         lockLatencyMs,
         rebateAccruedUnits: "0",
         rebateAccruedDisplay: "0.00",
+        rebateTarget: pending.rebateTarget,
         createdAt: new Date().toISOString(),
       };
       lot.bids.unshift(newBid);
@@ -783,24 +795,58 @@ export class AuctionEngine {
       winnerBid.settleLatencyMs = settleLatencyMs;
       this.preimages.delete(winnerBid.paymentHash);
 
-      // Stream instant sub-dollar Outbid Rebates over Fiber UDT channels!
+      // Stream instant sub-dollar Outbid Rebates over Fiber UDT channels (managed invoices + external keysend/return-invoice)!
       let distributedRebatesUnits = 0n;
       for (const rebate of lot.rebates) {
-        if (rebate.status !== "ACCRUED" || rebate.bidderRole === "external") continue;
+        if (rebate.status !== "ACCRUED") continue;
         const rebateUnits = BigInt(rebate.amountUnits);
         const tReb = performance.now();
         try {
-          const recipientClient = this.cluster.clients[rebate.bidderRole];
-          const { result: rebInv } = await recipientClient.newStandardInvoice({
-            amountUnits: rebateUnits,
-            description: `Outbid Rebate (${lot.id}): ${rebate.fromBidJumpDisplay}`,
-            udtTypeScript: this.cluster.config.udtTypeScript,
-          });
-          const rebHash = rebInv.invoice.data.payment_hash;
-          await this.cluster.clients.seller.sendPayment({
-            invoice: rebInv.invoice_address,
-            summary: `Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> ${rebate.bidderRole}`,
-          });
+          let rebHash: string;
+          if (rebate.bidderRole !== "external") {
+            const recipientClient = this.cluster.clients[rebate.bidderRole];
+            const { result: rebInv } = await recipientClient.newStandardInvoice({
+              amountUnits: rebateUnits,
+              description: `Outbid Rebate (${lot.id}): ${rebate.fromBidJumpDisplay}`,
+              udtTypeScript: this.cluster.config.udtTypeScript,
+            });
+            rebHash = rebInv.invoice.data.payment_hash;
+            rebate.payoutMode = "invoice";
+            await this.cluster.clients.seller.sendPayment({
+              invoice: rebInv.invoice_address,
+              summary: `Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> ${rebate.bidderRole}`,
+            });
+          } else {
+            const target = classifyRebateTarget(rebate.rebateTarget);
+            if (!target) {
+              rebate.status = "UNCLAIMED_EXTERNAL";
+              continue;
+            }
+            if (target.kind === "keysend") {
+              rebate.payoutMode = "keysend";
+              const { result: ksPay } = await this.cluster.clients.seller.sendKeysendPayment({
+                targetPubkey: target.target,
+                amountUnits: rebateUnits,
+                udtTypeScript: this.cluster.config.udtTypeScript,
+                customRecords: encodeCustomRecords({
+                  app: "outbid",
+                  kind: "external_outbid_rebate",
+                  lotId: lot.id,
+                  bidId: rebate.bidId,
+                }),
+                summary: `Keysend Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> ${target.target.slice(0, 12)}...`,
+              });
+              rebHash = ksPay.payment_hash;
+            } else {
+              rebate.payoutMode = "invoice";
+              const { result: invPay } = await this.cluster.clients.seller.sendPayment({
+                invoice: target.target,
+                summary: `External Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> return invoice`,
+              });
+              rebHash = invPay.payment_hash;
+            }
+          }
+
           const { payment } = await this.cluster.clients.seller.waitPaymentTerminal(rebHash);
           rebate.paidLatencyMs = Math.round((performance.now() - tReb) * 100) / 100;
           rebate.paymentHash = rebHash;

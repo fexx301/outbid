@@ -211,11 +211,12 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.post("/api/lots/:lotId/external-invoice", async (req, res) => {
     try {
-      const { amountUsd, bidderLabel } = req.body ?? {};
+      const { amountUsd, bidderLabel, rebateTarget } = req.body ?? {};
       const lot = await engine.createExternalHoldBid({
         lotId: req.params.lotId,
         amountUsd: Number(amountUsd),
         bidderLabel: typeof bidderLabel === "string" ? bidderLabel : undefined,
+        rebateTarget: typeof rebateTarget === "string" ? rebateTarget : undefined,
       });
       res.json({ ok: true, externalPendingBid: lot.externalPendingBid });
     } catch (err) {

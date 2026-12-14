@@ -154,7 +154,7 @@ export function ClaimPassModal({ lot, udtSymbol, onClose }: ClaimPassModalProps)
                     <span className="text-emerald-400">+${r.amountDisplay}</span>
                     <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
                       {r.status === "PAID"
-                        ? `PAID ${r.paidLatencyMs ?? ""}ms`
+                        ? `${r.payoutMode === "keysend" ? "KEYSEND " : ""}PAID ${r.paidLatencyMs ?? ""}ms`
                         : r.status}
                     </span>
                   </div>

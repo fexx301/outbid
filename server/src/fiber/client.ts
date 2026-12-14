@@ -128,6 +128,26 @@ export function encodeCustomRecords(
   return { "0x1": hexVal };
 }
 
+export function isValidFiberPubkey(val: string): boolean {
+  return /^0x0[23][0-9a-fA-F]{64}$/.test(val.trim());
+}
+
+export function classifyRebateTarget(
+  raw?: string
+): { target: string; kind: "keysend" | "invoice" } | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
+  if (isValidFiberPubkey(trimmed)) {
+    return { target: trimmed, kind: "keysend" };
+  }
+  if (/^fib[tdb][0-9a-zA-Z]{20,}$/.test(trimmed)) {
+    return { target: trimmed, kind: "invoice" };
+  }
+  throw new Error(
+    "Invalid rebate target: provide a 33-byte Fiber node pubkey (0x02.../0x03...) for keysend or a fibt.../fibd.../fibb... invoice"
+  );
+}
+
 export type RpcAuditListener = (entry: RpcLogEntry) => void;
 
 export class FiberRpcClient {
@@ -335,6 +355,35 @@ export class FiberRpcClient {
     }
     return this.call<RawPaymentResult>("send_payment", [payload], {
       summary: opts.summary ?? "send_payment (off-chain UDT HTLC)",
+    });
+  }
+
+  /**
+   * Spontaneous keysend UDT transfer (verified in fnn v0.10.1 SendPaymentData):
+   * pays an external bidder's compressed Fiber node pubkey directly without requiring a separate invoice round-trip.
+   */
+  async sendKeysendPayment(opts: {
+    targetPubkey: string;
+    amountUnits: bigint;
+    udtTypeScript?: UdtTypeScript;
+    customRecords?: Record<string, string>;
+    summary?: string;
+  }): Promise<{ result: RawPaymentResult; durationMs: number }> {
+    const payload: Record<string, unknown> = {
+      target_pubkey: opts.targetPubkey,
+      amount: unitsToHex(opts.amountUnits),
+      keysend: true,
+    };
+    if (opts.udtTypeScript) {
+      payload.udt_type_script = opts.udtTypeScript;
+    }
+    if (opts.customRecords) {
+      payload.custom_records = opts.customRecords;
+    }
+    return this.call<RawPaymentResult>("send_payment", [payload], {
+      summary:
+        opts.summary ??
+        `Keysend Rebate $${formatUnits(opts.amountUnits)} RUSD -> ${opts.targetPubkey.slice(0, 12)}...`,
     });
   }
 
