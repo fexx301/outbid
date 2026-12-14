@@ -17,6 +17,7 @@ export type {
   AutopilotPlan,
   BidderRole,
   BidRecord,
+  BuyerSeatSummary,
   ChannelSnapshot,
   ClaimPass,
   ExternalPendingBid,

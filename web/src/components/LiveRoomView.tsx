@@ -34,6 +34,7 @@ import {
   type AuctionLot,
   type JoinedSession,
 } from "../api";
+import { BuyerSpendingSummary } from "./BuyerSpendingSummary";
 
 interface LiveRoomViewProps {
   snapshot: AppSnapshot;
@@ -1193,6 +1194,29 @@ export function LiveRoomView({
               )}
             </div>
           </div>
+
+          {/* Buyer Personal Spending Summary & Trustworthy Autopilot Controls */}
+          {seatedRole && snapshot.buyerSummaries?.[seatedRole] && (
+            <BuyerSpendingSummary
+              summary={snapshot.buyerSummaries[seatedRole]}
+              channel={myChannel}
+              plan={myAutopilotPlan}
+              lots={lots}
+              udtSymbol={network.udtSymbol}
+              onConfigureAutopilot={onOpenAutopilot}
+              onPauseAutopilot={async () => {
+                const res = await stopAutopilot({
+                  sessionId: session?.sessionId,
+                  bidderRole: seatedRole,
+                });
+                onSnapshot(res.snapshot);
+              }}
+              onOpenClaimPass={(wonLotId) => {
+                onSelectLot(wonLotId);
+                onOpenClaimPass();
+              }}
+            />
+          )}
         </div>
       </div>
 

@@ -134,8 +134,16 @@ export function FiberInspectorView({
         <div className="flex items-start gap-3">
           <Info size={20} weight="bold" className="mt-0.5 shrink-0 text-emerald-400" />
           <div className="space-y-2 text-xs leading-relaxed text-zinc-300">
-            <div className="text-sm font-semibold text-white">
-              Technical Disclosure &amp; Bounded Guarantees (Live on CKB {network.network})
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-white">
+                Technical Disclosure &amp; Bounded Guarantees (Live on CKB {network.network})
+              </div>
+              <a
+                href="/api/evidence/export?download=1"
+                className="btn-press rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+              >
+                Download Reproducible Show Evidence (.json)
+              </a>
             </div>
             <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
               <div>

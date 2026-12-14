@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle,
   Copy,
+  DownloadSimple,
   Gavel,
   MonitorPlay,
   Package,
@@ -165,6 +166,13 @@ export function SellerStudioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/evidence/export?download=1"
+            className="btn-press inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#0A0A0B] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-500/40 hover:text-white"
+          >
+            <DownloadSimple size={14} weight="bold" className="text-emerald-400" />
+            Export Evidence (.json)
+          </a>
           <button
             type="button"
             onClick={onOpenShare}
@@ -220,7 +228,7 @@ export function SellerStudioView({
             {showMetrics.returningParticipationPct !== null
               ? `${showMetrics.returningParticipationPct}% return · `
               : ""}
-            {showMetrics.humanFundedBids} human / {showMetrics.botBidsCount} rival bids
+            {showMetrics.manualBidsCount} manual · {showMetrics.autopilotBidsCount} auto · {showMetrics.botBidsCount} rival
           </div>
         </div>
 
@@ -235,27 +243,30 @@ export function SellerStudioView({
         </div>
       </div>
 
-      {/* Fiber Liquidity Reuse Banner (Experiment 3 live telemetry) */}
+      {/* Fiber Liquidity Reuse Banner (derived from actual captured starting balance) */}
       <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-950/12 px-4 py-3 sm:flex-row sm:items-center">
         <div className="text-xs text-zinc-300">
           <span className="font-semibold text-white">Fiber Liquidity Reuse:</span>{" "}
-          {showMetrics.liquidityReuseMultiplier !== null && showMetrics.peakBidderLabel ? (
+          {showMetrics.liquidityReuseMultiplier !== null &&
+          showMetrics.peakBidderLabel &&
+          showMetrics.startingSeatBalanceDisplay ? (
             <>
               <span className="font-mono font-bold text-emerald-400">
                 ${showMetrics.startingSeatBalanceDisplay}
               </span>{" "}
-              starting seat balance drove{" "}
+              captured starting balance drove{" "}
               <span className="font-mono font-bold text-white">
                 ${showMetrics.peakBidderVolumeDisplay}
               </span>{" "}
-              in funded bids by <span className="text-white">{showMetrics.peakBidderLabel}</span> (
+              in cumulative testnet bids by{" "}
+              <span className="text-white">{showMetrics.peakBidderLabel}</span> (
               <span className="font-mono font-bold text-emerald-400">
                 {showMetrics.liquidityReuseMultiplier}×
               </span>{" "}
-              capital velocity, no stacked holds).
+              reuse, no stacked holds).
             </>
           ) : (
-            "Run multi-lot bidding to measure live purchasing-power reuse across consecutive lots from a single $25 Fiber channel."
+            "Run multi-lot bidding to measure live purchasing-power reuse across consecutive lots from each seat's captured starting balance."
           )}
         </div>
         <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-zinc-400">
