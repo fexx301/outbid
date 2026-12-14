@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FiberCluster, loadFiberRuntimeConfig } from "./fiber/channels.js";
 import { AuctionEngine, AuctionRefusalError } from "./engine/auctionEngine.js";
+import { AutopilotManager } from "./engine/autopilot.js";
 import { resolveStateFilePath } from "./engine/persistence.js";
 import { RivalAutoBidder } from "./engine/rivalBot.js";
 import { RoomManager } from "./engine/roomSessions.js";
@@ -70,7 +71,8 @@ function buildDigitalCertificateSvg(opts: {
 async function buildSnapshot(
   cluster: FiberCluster,
   engine: AuctionEngine,
-  room: RoomManager
+  room: RoomManager,
+  autopilot: AutopilotManager
 ): Promise<AppSnapshot> {
   const channels = await cluster.getChannelSnapshots();
   const isOfficial = Boolean(cluster.config.isOfficialRusd);
@@ -78,6 +80,7 @@ async function buildSnapshot(
   const assetDisclosure = isOfficial
     ? `Official ${cluster.config.network} ${cluster.config.udtSymbol} channel asset`
     : `Seller-minted CKB ${cluster.config.network} xUDT test asset (${cluster.config.udtSymbol} label) — identical xUDT Fiber script path for mainnet USDI/RUSD`;
+  const signerInfo = engine.getSellerSignerInfo();
 
   return {
     network: {
@@ -95,9 +98,12 @@ async function buildSnapshot(
       fundingTxHashes: cluster.config.fundingTxHashes,
       ckbExplorerBase: cluster.config.ckbExplorerBase,
       bidderSeatsCount: cluster.bidderRoles.length,
+      sellerKeyFingerprint: signerInfo.keyFingerprint,
+      sellerPublicKeyJwk: signerInfo.publicKeyJwk,
     },
     room: room.getSnapshot(Date.now(), engine.getProtectedLeadingRoles()),
     showMetrics: engine.getShowMetrics(),
+    autopilotPlans: autopilot.getPlans(),
     lots: engine.getLots(),
     channels,
     rpcLogs: cluster.getRpcLogs(),
@@ -131,6 +137,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   const sseClients = new Set<Response>();
   let broadcastTimer: NodeJS.Timeout | null = null;
+  let autopilot!: AutopilotManager;
 
   const scheduleBroadcast = () => {
     if (broadcastTimer || sseClients.size === 0) return;
@@ -138,7 +145,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       broadcastTimer = null;
       void (async () => {
         try {
-          const snap = await buildSnapshot(cluster, engine, room);
+          const snap = await buildSnapshot(cluster, engine, room, autopilot);
           const payload = `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`;
           for (const res of sseClients) {
             res.write(payload);
@@ -149,6 +156,11 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       })();
     }, 35);
   };
+
+  autopilot = new AutopilotManager(engine, cluster, room, {
+    onUpdate: () => scheduleBroadcast(),
+  });
+  const detachAutopilot = autopilot.attach();
 
   // Multi-lot auto-advance: when active lot settles, countdown 12s then switch everyone to next LIVE lot!
   engine.onChange((eventType, payload) => {
@@ -177,6 +189,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       room.nextAdvanceAt = null;
       if (nextId) {
         room.activeLotId = nextId;
+        autopilot.onActiveLotChanged(nextId);
         scheduleBroadcast();
       }
     }
@@ -194,6 +207,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         udtSymbol: cluster.config.udtSymbol,
         channelCount: channels.length,
         bidderSeatsCount: cluster.bidderRoles.length,
+        sellerKeyFingerprint: engine.getSellerSignerInfo().keyFingerprint,
       });
     } catch (err) {
       res.status(503).json({
@@ -205,7 +219,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.get("/api/state", async (_req, res) => {
     try {
-      res.json(await buildSnapshot(cluster, engine, room));
+      res.json(await buildSnapshot(cluster, engine, room, autopilot));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -220,7 +234,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     room.setSseConnectionCount(sseClients.size);
 
     try {
-      const snap = await buildSnapshot(cluster, engine, room);
+      const snap = await buildSnapshot(cluster, engine, room, autopilot);
       res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
     } catch (err) {
       res.write(`event: error\ndata: ${JSON.stringify({ error: String(err) })}\n\n`);
@@ -260,7 +274,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         session,
-        snapshot: await buildSnapshot(cluster, engine, room),
+        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -292,7 +306,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         session,
-        snapshot: await buildSnapshot(cluster, engine, room),
+        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
       });
     } catch (err) {
       res.status(409).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -338,8 +352,9 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       engine.getLot(lotId);
       room.activeLotId = lotId;
       room.nextAdvanceAt = null;
+      autopilot.onActiveLotChanged(lotId);
       scheduleBroadcast();
-      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -352,6 +367,89 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
     scheduleBroadcast();
     res.json({ ok: true, autoAdvanceEnabled: room.autoAdvanceEnabled });
+  });
+
+  // --- Deterministic Cross-Lot Outbid Autopilot Endpoints ---
+
+  app.post("/api/autopilot/plan", async (req, res) => {
+    try {
+      const { sessionId, bidderRole, enabled, hardSpendCapUsd, maxWins, lotMaxBidsUsd } =
+        req.body ?? {};
+      let resolvedRole: BidderRole | undefined;
+      let resolvedNick: string | undefined;
+
+      if (typeof sessionId === "string" && sessionId.trim()) {
+        const sess = room.heartbeat(sessionId);
+        if (sess && sess.seat !== "spectator") {
+          resolvedRole = sess.seat;
+          resolvedNick = sess.nickname;
+        }
+      }
+      if (
+        !resolvedRole &&
+        (bidderRole === "bidder_a" || bidderRole === "bidder_b" || bidderRole === "bidder_c")
+      ) {
+        const explicitRole: BidderRole = bidderRole;
+        resolvedRole = explicitRole;
+        resolvedNick = room.getNicknameForRole(
+          explicitRole,
+          cluster.getNodeLabel(explicitRole)
+        );
+      }
+      if (!resolvedRole || !cluster.hasBidder(resolvedRole)) {
+        res.status(400).json({
+          ok: false,
+          error: "Join an open bidder seat (Seat 1–3) before arming Outbid Autopilot",
+        });
+        return;
+      }
+
+      const plan = autopilot.savePlan({
+        role: resolvedRole,
+        nickname: resolvedNick,
+        enabled: Boolean(enabled),
+        hardSpendCapUsd: Number(hardSpendCapUsd),
+        maxWins: Number(maxWins),
+        lotMaxBidsUsd:
+          lotMaxBidsUsd && typeof lotMaxBidsUsd === "object" ? lotMaxBidsUsd : {},
+      });
+      res.json({
+        ok: true,
+        plan,
+        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/autopilot/stop", async (req, res) => {
+    try {
+      const { sessionId, bidderRole } = req.body ?? {};
+      let resolvedRole: BidderRole | undefined;
+      if (typeof sessionId === "string" && sessionId.trim()) {
+        const sess = room.heartbeat(sessionId);
+        if (sess && sess.seat !== "spectator") resolvedRole = sess.seat;
+      }
+      if (
+        !resolvedRole &&
+        (bidderRole === "bidder_a" || bidderRole === "bidder_b" || bidderRole === "bidder_c")
+      ) {
+        resolvedRole = bidderRole;
+      }
+      if (!resolvedRole) {
+        res.status(400).json({ ok: false, error: "Valid seated bidder role is required" });
+        return;
+      }
+      const plan = autopilot.stopPlan(resolvedRole);
+      res.json({
+        ok: true,
+        plan,
+        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+      });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // --- Lots, Seller Incentives & Multi-Lot Show Endpoints ---
@@ -405,9 +503,10 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       if (activateNow !== false) {
         room.activeLotId = lot.id;
         room.nextAdvanceAt = null;
+        autopilot.onActiveLotChanged(lot.id);
         scheduleBroadcast();
       }
-      res.status(201).json({ lot, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.status(201).json({ lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -426,7 +525,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
               ? Number(maxRebateBudgetUsd)
               : undefined,
       });
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -480,7 +579,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         bid: result.bid,
         outbidRebate: result.outbidRebate ?? null,
         popcornExtended: result.popcornExtended,
-        snapshot: await buildSnapshot(cluster, engine, room),
+        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
       });
     } catch (err) {
       if (err instanceof AuctionRefusalError) {
@@ -528,7 +627,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/trigger-rival", async (req, res) => {
     try {
       const triggered = await rivalBot.tryCounterBid(req.params.lotId, { force: true });
-      res.json({ ok: true, triggered, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, triggered, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -537,7 +636,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/settle", async (req, res) => {
     try {
       const lot = await engine.settleLot(req.params.lotId);
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -546,7 +645,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/reset", async (req, res) => {
     try {
       const lot = await engine.resetLot(req.params.lotId, Boolean(req.body?.rebalance));
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -555,7 +654,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/show/reset", async (req, res) => {
     try {
       await engine.resetShow(req.body?.rebalance !== false);
-      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -571,7 +670,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         recipientName: String(recipientName ?? ""),
         contactOrAddress: String(contactOrAddress ?? ""),
       });
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -583,7 +682,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         req.params.lotId,
         typeof req.body?.trackingOrPickupNote === "string" ? req.body.trackingOrPickupNote : undefined
       );
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -592,7 +691,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/fulfillment/redeem", async (req, res) => {
     try {
       const lot = engine.redeemFulfillmentCode(req.params.lotId, String(req.body?.code ?? ""));
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -601,7 +700,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/fulfillment/confirm", async (req, res) => {
     try {
       const lot = engine.confirmFulfillmentReceipt(req.params.lotId);
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -651,7 +750,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         return;
       }
       const result = await engine.runAdversarialRefusal(code);
-      res.json({ ok: true, result, snapshot: await buildSnapshot(cluster, engine, room) });
+      res.json({ ok: true, result, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -684,7 +783,10 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     cluster,
     engine,
     room,
+    autopilot,
     shutdown: () => {
+      detachAutopilot();
+      autopilot.dispose();
       detachRival();
       rivalBot.dispose();
       engine.stopClock();
