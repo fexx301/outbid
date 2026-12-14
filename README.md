@@ -27,7 +27,9 @@ Most auction tools chase ghost winners after the stream ends. **Outbid turns eve
 | Dual-funded UDT stablecoin channels (`RUSD`) | **LIVE** | Real `open_channel` (`25.00 RUSD`) + `accept_channel(funding_amount = 15.00 RUSD)` giving instant two-way liquidity for both bids and outbid rebates. |
 | Hold Invoices (`new_invoice` with `payment_hash` only) | **LIVE** | Real `send_payment` (with `custom_records`) → `get_invoice === Received` (~20–26 ms local devnet; ~30–72 ms hosted Pudge Testnet). |
 | Instant outbid release (`cancel_invoice`) | **LIVE** | Real `cancel_invoice` rolling back `Received` HTLCs (`InvoiceCancelled` in ~17 ms devnet / ~74 ms hosted Pudge Testnet; `$12 -> $16` on a `$25` channel verified live). |
-| Hammer settlement (`settle_invoice`) & 15% rebates | **LIVE** | Real preimage reveal (~6–18 ms) + off-chain `send_payment` rebate burst (`$0.30 RUSD`, fee `0x0`, ~65–92 ms) + WebCrypto `SHA-256` Claim Pass verification. |
+| Hammer settlement (`settle_invoice`) & 15% rebates | **LIVE** | Real preimage reveal (~6–18 ms) + off-chain `send_payment` rebate burst (`$0.30 RUSD`, fee `0x0`, ~65–92 ms) for both managed bidders and external Fiber wallets (via `keysend: true` return pubkey or return invoice) + WebCrypto `SHA-256` Claim Pass verification. |
+| Atomic state persistence (`/data/state.json`) | **LIVE** | Created custom drops, bid history, active hold preimages, settled Claim Passes, and refusal logs persist atomically across container restarts on Fly.io's persistent volume. |
+| Mobile Drop & OBS Browser Source Overlay (`?view=mobile`, `?view=overlay`) | **LIVE** | Interactive 9:16 buyer mobile live-drop view wired to live Fiber HTLCs plus a drop-in OBS/TikTok LIVE Studio lower-third widget synced via SSE. |
 | Adversarial Refusal Lab (4 live checks) | **LIVE** | Clickable UI controls calling real `fnn` nodes (`Invoice is still open`, `Hash mismatch`, parallel `Promise.all` race `InvoiceCancelled`, wash-bid floor). |
 | BTC Lightning (`CCH`) Cross-Asset Bid Tab | **SIMULATED QUOTE** | Explicitly badged `SIMULATED BTC-LN CCH QUOTE · SETTLES VIA LIVE FIBER UDT HTLC` unless connected to a live Bitcoin Signet LND peer. |
 | Physical shipping / courier webhooks | **OUT OF SCOPE** | Issues a cryptographically signed Claim Pass bound to `payment_preimage` rather than calling DHL/J&T shipping APIs. |
@@ -67,6 +69,7 @@ All six findings were observed directly against native `fnn Fiber v0.10.1 (d9b6b
 4. Immediately click **`Lock Bid $16.00 RUSD`** (`$12 + $16 = $28 > $25` total channel balance — proving zero stacked holds live!).
 5. Click **`Strike Hammer`** (or let the 10-second Popcorn countdown reach `00:00`) → `settle_invoice` reveals the winning preimage, streams real `$0.30` zero-fee RUSD rebates to outbid bidders, and opens the **Claim Pass** where **`Verify SHA-256 Preimage Locally`** runs WebCrypto `SHA-256(preimage) === payment_hash`.
 6. Scroll to the **Live Adversarial Refusal Lab** and click all 4 attacks while watching the live `fnn v0.10.1` JSON-RPC stream.
+7. Toggle **`Mobile / OBS`** in the header to test the 9:16 buyer live-stream view and launch the standalone **`?view=overlay`** OBS Browser Source widget, or switch to **`External QR`** to mint a self-custody Hold Invoice armed with a Fiber `keysend` return pubkey.
 
 ---
 
