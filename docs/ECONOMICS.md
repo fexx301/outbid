@@ -4,12 +4,12 @@
 
 ---
 
-## 1. What Happens When 100 Viewers Arrive?
+## 1. Proposed Production Architecture for 100+ Viewers
 
 ### Does every bidder need their own VPS Fiber node?
 **No.** In the hackathon demo (`https://outbid-fiber.fly.dev`), Seats 1–3 run on 3 managed testnet `fnn` nodes strictly so judges can test multi-phone live bidding in under 15 seconds with zero wallet installation.
 
-In production, Outbid uses a **Hub-and-Spoke Browser Light Node + LSP (Liquidity Service Provider)** topology:
+In the **proposed production architecture**, Outbid uses a **Hub-and-Spoke Browser Light Node + LSP (Liquidity Service Provider)** topology:
 
 ```text
   100+ Buyers (Browser / Mobile WASM Light Nodes via @nervosnetwork/fiber-js + JoyID Passkeys)
@@ -61,7 +61,7 @@ Consider a typical independent collectible seller running a weekly **20-item sho
 | **Whatnot** *(public seller pricing)* | ~8% commission + 2.9% + $0.30 processing | **~$115.00** (~11.5%) | Declined cards documented in Whatnot Help Center | Card charges/holds per won/bid item |
 | **Manual Chat Auction + Stripe / PayPal** | 2.9% + $0.30 invoice + manual DM chasing | **~$35.00** + 1–3 hrs chasing + relisting | **High** (unfunded chat claims) | Manual payment link after every lot |
 | **L1 On-Chain Escrow Auction** | L1 gas on every bid + refund + claim | Variable gas + UX friction | Low (escrowed) | High — losing bids pay gas & expose wallet balances |
-| **Outbid Live (Proposed Pricing)** | **$19/mo Pro Studio + 1.5% settled volume** *(or 2.0% pay-as-you-go)* | **$15.00 – $20.00** (1.5%–2.0%) | **Eliminated for unpaid wins** *(funded before leaderboard)* | **Zero stacked holds** — instant off-chain liquidity reuse + Autopilot |
+| **Outbid Live (Proposed Pricing)** | **$19/mo Pro Studio + 1.5% settled volume** *(or 2.0% pay-as-you-go)* | **$15.00 – $20.00** (1.5%–2.0%) | **Requires funded bids before leaderboard acceptance** | **No stacked holds** — off-chain liquidity reuse + Autopilot |
 
 At a **2.0% platform take-rate** (roughly **1/5th of Whatnot's effective take-rate**), a single seller running 4 weekly `$1,000` shows generates **$80/month** in gross platform revenue against **< $2/month** in amortized hosting + L1 open/close overhead (~95%+ gross margin before fiat on-ramp pass-through costs).
 
@@ -71,7 +71,7 @@ At a **2.0% platform take-rate** (roughly **1/5th of Whatnot's effective take-ra
 
 Outbid never forces sellers to give away margin. Sellers choose per-lot incentives before publishing:
 
-- **Classic (`0%` rebate):** Seller keeps 100% of hammer proceeds (minus platform fee) and still gets funded bids, zero unpaid winners, instant cross-lot liquidity reuse, and Autopilot.
+- **Classic (`0%` rebate):** Seller keeps 100% of hammer proceeds (minus proposed platform fee) while still requiring funded bids before leaderboard acceptance, supporting fast cross-lot liquidity reuse, and enabling Autopilot.
 - **Boost (`5%` of bid increments)** — optional dollar **Max Rebate Budget Cap** (e.g., `$3.00`).
 - **Supercharge (`15%` of bid increments)** — optional dollar **Max Rebate Budget Cap** (e.g., `$5.00`).
 - **Custom (`0%–25%`)** — full seller control with live pre-publish payout preview.

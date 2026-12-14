@@ -1,100 +1,293 @@
-# Outbid — *Bid more. Lock less.*
+<div align="center">
 
-**Outbid turns any group chat into a live auction house where every accepted bid is funded, losing bidders can immediately reuse their money, and sellers get paid when the hammer falls.**
+<img src="docs/media/hero-banner.svg" alt="Outbid — Bid more. Lock less." width="100%" />
 
-> **One `$25` testnet wallet. `$78` in cumulative funded bids. Four consecutive auctions. One winning purchase.**
-> *(Measured live on CKB Pudge Testnet `fnn v0.10.1` channels — cumulative sequential Hold Invoice volume where losing bids unlock for reuse, not simultaneous purchasing power or realized revenue. Reproducible JSON evidence package: [docs/evidence-4lot-pudge-testnet.json](docs/evidence-4lot-pudge-testnet.json).)*
+<br />
 
-- **Live Hosted Demo (CKB Pudge Testnet · Fiber `v0.10.1`):** **[https://outbid-fiber.fly.dev](https://outbid-fiber.fly.dev)**
-- **Shareable Multiplayer Show Room:** **[https://outbid-fiber.fly.dev/drop/7K2P](https://outbid-fiber.fly.dev/drop/7K2P)**
-- **Live Reproducible Evidence Export API:** **[https://outbid-fiber.fly.dev/api/evidence/export](https://outbid-fiber.fly.dev/api/evidence/export)**
-- **Scaling Architecture & Operating Economics:** **[docs/ECONOMICS.md](docs/ECONOMICS.md)**
-- **Pudge Testnet xUDT (`RUSD` test asset) Mint & Funding TXs:** [0x7c696a3f…49d274d0](https://pudge.explorer.nervos.org/transaction/0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0) · [0xd4489185…bb86f1ae](https://pudge.explorer.nervos.org/transaction/0xd44891857b75fbd4fdcd4fbb8aea15bba482c4d4def8bee4b6b4ac25bb86f1ae)
-- **Dual-Funded Channel A (`Seat 1 · 25.00 ↔ 15.00 RUSD`):** [0x9ec2e652…4cbe6f9a](https://pudge.explorer.nervos.org/transaction/0x9ec2e65256a29c6a2fdd1f26ad6ac5ebf7ff0612235c15607a42ce864cbe6f9a)
-- **Dual-Funded Channel B (`Seat 2 · 25.00 ↔ 15.00 RUSD`):** [0x6f4a0625…466133a5](https://pudge.explorer.nervos.org/transaction/0x6f4a062551ed7ef575848d9758185ef8524443d48761598a3a61231c466133a5)
-- **Dual-Funded Channel C (`Seat 3 · 25.00 ↔ 15.00 RUSD`):** [0x53e89c42…cde982a7](https://pudge.explorer.nervos.org/transaction/0x53e89c42c786c4993a1a7f22b1c11a2dc08d300aa13c5c5fbd26d2a7cde982a7)
+**Turn any group chat into a live auction house where every accepted bid is funded, losing bidders immediately reuse their balance, and sellers get paid when the hammer falls.**
 
----
+<p>
+  <a href="https://outbid-fiber.fly.dev"><strong>Try Live Demo</strong></a> ·
+  <a href="https://outbid-fiber.fly.dev/drop/7K2P"><strong>Join Multiplayer Room</strong></a> ·
+  <a href="https://outbid-fiber.fly.dev/api/evidence/export"><strong>Export Live Evidence</strong></a> ·
+  <a href="docs/evidence-4lot-pudge-testnet.json"><strong>Verify Archived Run</strong></a> ·
+  <a href="docs/ECONOMICS.md"><strong>Economics &amp; Scaling</strong></a>
+</p>
 
-## The Problem & Product Thesis
+<img src="docs/media/outbid-live-demo.gif" alt="Outbid live multiplayer bidding, ~65ms outbid unlock, and ECDSA-signed settlement on CKB Pudge Testnet" width="100%" />
 
-Independent collectible sellers running recurring flash auctions in Telegram, Discord, Instagram Live, and TikTok Live deal with two persistent payment failures:
+<br />
 
-1. **Unpaid & declined winning bids:** Chat-based "claim/mine" auctions leave sellers chasing winners manually after the stream and relisting unpaid items; even centralized card-based auction marketplaces like [Whatnot document recurring declined and failed auction payments](https://help.whatnot.com/hc/en-us/articles/37362462405261-Fix-a-payment-issue-or-declined-payment).
-2. **Stacked payment holds across consecutive lots:** Debit/card pre-authorizations can hold funds across multiple losing bids for days, while L1 auction smart contracts charge gas on losing bids and expose every bidder's wallet balance publicly mid-auction.
+| $25.00 | $78.00 | 3.12× | 4 / 4 |
+| :---: | :---: | :---: | :---: |
+| **Captured starting balance** | **Cumulative funded bids** | **Liquidity reuse** | **Auctions settled** |
 
-**Outbid Live** solves both with Nervos Fiber Network Hold Invoices (`payment_hash` without preimage):
+<sub>Recorded live on CKB Pudge Testnet (<code>fnn v0.10.1</code>) using seller-issued test xUDT assets. <code>$78.00</code> reflects sequential cumulative funded bids where losing bids unlock for reuse — not simultaneous purchasing power or realized revenue. Independently reproducible via <code>node scripts/verify-evidence.mjs</code>.</sub>
 
-- **Three cleanly separated experiences:**
-  1. **Live Drop (default `/` & `/drop/7K2P`):** Consumer-first multiplayer buyer & spectator room. Scan the room QR, pick a nickname, join an independent funded testnet seat (`Seat 1–3`), compete live with crowd reactions, configure **Deterministic Cross-Lot Outbid Autopilot** (per-lot maxes under a hard spending cap & max-wins limit that automatically reuses unlocked Fiber funds across consecutive lots), and carry your available balance into the next lot.
-  2. **Seller Studio (`?view=seller`):** Add physical or instant-digital items to a continuous show, choose seller-controlled incentive tiers (**Classic 0% · Boost 5% · Supercharge 15% · Custom + Max Rebate Budget Cap** with pre-publish payout previews), monitor **100% event-derived show telemetry** (actual settlement rate, cross-lot human return rate separated from Auto-Rival bids, confirmed rebate payouts, and live Fiber Liquidity Reuse ratio), launch the clean OBS/TikTok broadcast overlay (`?view=overlay`), and fulfill paid orders (shipping tracking + one-time in-person pickup QR verification).
-  3. **Fiber Inspector (`?view=inspector`):** One click away for technical judges — live 4-node dual-funded Channel HUD, Guided Judge Playground, concurrent External Fiber Wallet QR invoices (up to 8 simultaneous open QRs per lot + `keysend` return pubkey rebates), Adversarial Refusal Suite, and raw `fnn v0.10.1` JSON-RPC stream.
-- **Seller-Signed Portable Receipts (`ECDSA P-256`):** Every settled hammer mints a portable JSON receipt whose canonical manifest (`lotId`, `title`, `seller`, `winner`, `amount`, `paymentHash`, `redemptionCode`, `settledAt`) is signed by the seller's persisted **ECDSA P-256** key (IEEE P1363 format), verifiable 100% offline in browser WebCrypto alongside `SHA-256(payment_preimage) === payment_hash`.
-- **Continuous multi-lot shows:** When a lot settles, Outbid generates a shareable win/participation card, unlocks fulfillment (digital certificate download or physical shipping/pickup QR), and automatically advances the room to the next lot while carrying every participant's unlocked Fiber purchasing power forward.
-- **Prior art & differentiation:** Outbid's optional outbid-rebate mechanic builds on the [GBM Bid-to-Earn auction](https://equippo-demo.gbm.auction/terms-of-use) concept, adapted to off-chain Nervos Fiber payment channels so losing bids unlock quickly without gas fees, without stacked card holds, and without exposing bidder balances on-chain across an entire multi-lot show.
-- **Scaling & Unit Economics:** See **[docs/ECONOMICS.md](docs/ECONOMICS.md)** for the 100+ viewer `@nervosnetwork/fiber-js` WASM + JoyID + LSP routing architecture, CKB L1 amortized cost breakdown, Whatnot (~11.5%) vs. Outbid (1.5–2.0%) take-rate comparison, and seller rebate break-even math.
+</div>
 
 ---
 
-## Explicit Live vs. Bounded Disclosure
+## The Problem
 
-Every interactive feature in the hosted application runs live against real `fnn Fiber v0.10.1` nodes on CKB Pudge Testnet (no simulated payment tabs remain in the app). The exact scope and boundaries of what is proven:
+Independent collectible sellers running live flash auctions in Telegram, Discord, Instagram Live, and TikTok Live face two recurring payment failures:
 
-| Component | Status | Exact Technical Scope & Boundaries |
-|---|---|---|
-| CKB chain & Fiber nodes (`fnn v0.10.1`) | **LIVE** | 4 real `fnn Fiber v0.10.1` nodes (`seller`, `bidder_a`, `bidder_b`, `bidder_c`) on CKB Pudge Testnet (or local `ckb 0.210.0` devnet). |
-| Channel asset (`RUSD` label) | **LIVE TESTNET xUDT** | Hosted Pudge deployment uses a **seller-minted CKB Pudge Testnet xUDT test asset** labelled `RUSD` (`scripts/setup-testnet.mjs`, TX `0x7c696a3f...`). It uses the exact same `funding_udt_type_script` / `udt_type_script` Fiber xUDT path and swaps directly to official mainnet/testnet `USDI`/`RUSD` via config without code changes. |
-| Multiplayer bidder seats (`Seat 1–3`) | **LIVE MANAGED TESTNET WALLETS** | For zero-friction multi-phone judging, each quick-join seat maps to its own dedicated live Pudge Testnet `fnn` node and dual-funded UDT channel (`$25.00` bidder / `$15.00` seller). Self-custodial users can also bid concurrently via **External Fiber Wallet QR** (up to 8 simultaneous open Hold Invoices per lot). Production passkey/self-custody onboarding (`@nervosnetwork/fiber-js` + JoyID) is the planned post-hackathon wallet layer. |
-| Funded Hold-Invoice locks & outbid release | **LIVE** | Every accepted bid confirms `get_invoice === Received` on the seller's `fnn` node before entering the leaderboard, eliminating unpaid winning bids (other commerce risks such as physical shipping disputes are addressed via fulfillment confirmation rather than HTLCs alone). When outbid, `cancel_invoice` releases the prior HTLC (`InvoiceCancelled`). Observed unlock latency was ~17 ms on local devnet and ~68–74 ms on hosted Pudge Testnet (depends on network/node conditions). |
-| Seller-controlled outbid rebates | **LIVE (SETTLED AT HAMMER)** | Rebates (`Classic 0%`, `Boost 5%`, `Supercharge 15%`, or `Custom` with an optional dollar budget cap) **accrue** when a bidder is outbid and **settle over Fiber at hammer strike** (`send_payment` invoice or `keysend: true`, `0x0` observed direct-channel fee). |
-| Seller-signed receipt & fulfillment | **LIVE** | `settle_invoice` reveals the 32-byte `payment_preimage`, and the seller's persisted **ECDSA P-256** key signs the canonical manifest (`lotId`, `seller`, `winner`, `amount`, `paymentHash`, `redemptionCode`, `settledAt`). The browser independently verifies all three offline via WebCrypto (`SHA-256(preimage)`, `SHA-256(manifest)`, and `ECDSA-P256` signature) and exports a portable `.json` receipt. Digital drops unlock an instant downloadable verified SVG Collector Pass; physical drops flow through `Paid → Details Submitted → Shipped / Pickup QR → Completed` persisted atomically to `/data/state.json`. |
-| Cross-lot Outbid Autopilot | **LIVE (DETERMINISTIC)** | Zero-LLM deterministic purchasing-power manager: seated bidders set per-lot maximums (combined targets may exceed wallet balance) under one hard spending cap & max-wins limit. When outbid, released Fiber liquidity automatically funds counter-bids or upcoming lots. |
-| Event-derived seller & buyer analytics | **LIVE (ZERO HARDCODED METRICS)** | `unpaidWinningBids` and `settlementRatePct` are derived directly from actual `settle_invoice` outcomes; `manualBidsCount`, `autopilotBidsCount`, and `botBidsCount` (Auto-Rival) are reported separately; `repeatBidders` counts strictly distinct human-controlled accounts bidding across `>= 2` distinct lots; Fiber Liquidity Reuse divides cumulative volume by each wallet's **actual captured starting channel balance** (never hardcoded), and `GET /api/evidence/export` exports the full verifiable show audit log. |
-| Adversarial Refusal Suite | **3 LIVE RPC + 1 LOCAL GUARD** | 3 probes execute directly against live `fnn v0.10.1` nodes (`Invoice is still open`, `Hash mismatch` + refund, parallel `Promise.all` race `InvoiceCancelled`). The 4th check (`INCREMENT_BELOW_REBATE_FLOOR`) is a **local pre-invoice arithmetic guard** verifying sub-minimum rejection and single-party self-outbid net loss (it does not claim to rule out every multi-party collusion game). |
-| Native video hosting & carrier APIs | **OUT OF SCOPE** | Outbid embeds alongside IG Live, TikTok, YouTube, or Discord via `?view=overlay` rather than competing with video platforms, and tracks seller shipping notes / in-person pickup QR codes without third-party courier webhooks. |
+1. **Unfunded bids and post-auction chasing:** Chat-based "claim / mine" auctions rely on informal promises, leaving sellers chasing winners via DM and relisting unpaid items. Even centralized card-based auction platforms such as [Whatnot document recurring declined and failed auction payments](https://help.whatnot.com/hc/en-us/articles/37362462405261-Fix-a-payment-issue-or-declined-payment).
+2. **Trapped buyer liquidity across consecutive lots:** Debit and card authorizations can freeze losing bidders' funds across multiple lots for days, while L1 on-chain escrow contracts charge gas on losing bids and expose bidders' balances publicly mid-auction.
+
+**Outbid** binds every accepted bid to a live **Nervos Fiber Network Hold Invoice** (`payment_hash` without revealing the preimage). When someone outbids you, the seller node cancels your prior Hold Invoice (`cancel_invoice`) — releasing your funds off-chain with zero gas so the same wallet can immediately bid again or roll into the next lot.
 
 ---
 
-## Decisive 3-Phone Multiplayer Test (Try It Live)
+## Try It in 60 Seconds
 
-1. Open **[https://outbid-fiber.fly.dev](https://outbid-fiber.fly.dev)** on Phone/Browser 1 → click **Join Drop** → enter `Ada` (claims **Seat 1 · Node A**, `$25.00` live Fiber channel).
-2. Tap **Invite QR** and scan **[https://outbid-fiber.fly.dev/drop/7K2P](https://outbid-fiber.fly.dev/drop/7K2P)** on Phone 2 (`Tobi` → **Seat 2 · Node B**) and Phone 3 (`Femi` → **Seat 3 · Node C**).
-3. Bid live against each other on **Lot 1 (1996 Holo Dragon #006 Slab)** — watch outbid funds become available again immediately (`cancel_invoice`) and re-bid across `$10 → $12 → $14 → $16` with zero stacked holds.
-4. Let the 10-second Popcorn clock finish (or strike hammer in **Seller Studio**) → watch rebates settle to outbid bidders, submit delivery details or verify the one-time pickup QR (`OB-XXXX-XXXX`), download a shareable Result Card PNG, and continue into **Lot 2** (or **Lot 4**, the instant-download **Fiber Genesis VIP Pass**) with every participant's balance carried forward.
-5. Open **Seller Studio** to inspect real event-derived show revenue, repeat bidders, and paid order status — then click **Fiber Inspector** to verify live 4-node channel balances, Pudge Explorer TX links, concurrent External QR invoices, and the raw `fnn v0.10.1` JSON-RPC stream.
+### Option A — 3-Phone Live Multiplayer (Recommended)
+1. Open **[outbid-fiber.fly.dev/drop/7K2P](https://outbid-fiber.fly.dev/drop/7K2P)** on Device 1, tap **Join Drop**, and enter a display name (claims funded Pudge Testnet **Seat 1**).
+2. Tap **Invite QR** and scan the room link from Devices 2 and 3 (**Seats 2 & 3** — each backed by its own live `fnn v0.10.1` channel).
+3. Bid against each other on **Lot 1** (`1996 Holo Dragon #006 Slab`). Watch outbid funds become available again in ~60–75 ms, carry into **Lots 2–4**, unlock the instant digital pass on **Lot 4**, and click **Verify Receipt** for local WebCrypto verification.
 
-*(Testing solo on one screen? Toggle **"Testing solo? Auto-Rival: ON"** inside the Live Drop room or click **"Run 2s Outbid Proof"** inside Fiber Inspector.)*
+### Option B — Solo Reviewer Mode (One Screen)
+1. Open **[outbid-fiber.fly.dev](https://outbid-fiber.fly.dev)**, claim **Seat 1**, and toggle **"Testing solo? Auto-Rival: ON"** inside the bidding card (or open **Fiber Inspector** → **Run 2s Outbid Proof**).
+2. Place a bid and watch an unoccupied Fiber node counter-bid automatically so you can observe the live unlock, rebate accrual, and settlement flow solo.
 
 ---
 
-## Observed `fnn v0.10.1` Engineering Findings
+## One Budget. Four Auctions.
+
+Over a single auction, fast cancellation is a smooth UX detail. Across a multi-lot live show, **immediately reusable off-chain purchasing power** becomes a new product category.
+
+With **Deterministic Cross-Lot Outbid Autopilot** (zero LLM, pure engine rules), a buyer configures per-lot maximums across an entire show under **one hard spending cap** and a **maximum wins limit**. Whenever they are outbid, Fiber releases their balance and Autopilot redeploys it automatically on the same or upcoming lots.
+
+In our archived 4-lot Pudge Testnet run ([docs/evidence-4lot-pudge-testnet.json](docs/evidence-4lot-pudge-testnet.json)), **Ada** started with a captured **$25.00** balance, armed Autopilot across all 4 lots under a **$25.00** hard cap (`maxWins: 1`), and competed against two other seated bidders:
+
+| Auction | Incentive Mode | Ada's Funded Bids | Outcome | Ada's Settled Rebates | Balance After Lot |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Lot 1 · 1996 Holo Dragon #006 Slab** | Supercharge `15%` | `$10 + $14 + $18 = $42.00` | Outbid & Released | `+$0.90` | `$25.90` |
+| **Lot 2 · 1994 Brushed Aluminum Walkman** | Boost `5%` | `$8 + $10 = $18.00` | Outbid & Released | `+$0.10` | `$26.00` |
+| **Lot 3 · Vintage Charcoal Detroit Jacket** | Classic `0%` | `$12.00` | Outbid & Released | `$0.00` | `$26.00` |
+| **Lot 4 · Fiber Genesis VIP Break Pass** | Boost `5%` | `$6.00` | **Won (Auto-Paused)** | `$0.00` | **`$20.00`** |
+| **Show Total** | — | **`$78.00` (`3.12×`)** | **6 releases · 1 win** | **`+$1.00`** | **`$20.00` (`$6.00` spent)** |
+
+<p align="center">
+  <img src="docs/media/autopilot-plan.png" alt="Outbid Autopilot — My Auction Plan modal configuring 4-lot maximums under a $25 hard spend limit" width="88%" />
+</p>
+
+> Every seated buyer also sees a live **Your Auction Plan / Your Show Results** ledger directly inside the Live Drop room showing starting balance, cumulative funded bids, currently locked amount, purchases, rebates received, capital reuse multiple, pause reason, and a one-click **Pause Autopilot Immediately** button.
+
+---
+
+## Buyer & Seller Experience
+
+Outbid separates the consumer room, seller operations, and technical inspection into three dedicated views: **Live Drop** (`/`), **Seller Studio** (`?view=seller`), and **Fiber Inspector** (`?view=inspector`), plus a transparent **OBS / TikTok LIVE Broadcast Overlay** (`?view=overlay`).
+
+### Live Buyer Room (Desktop & Mobile)
+
+<table>
+  <tr>
+    <td width="73%" valign="top">
+      <img src="docs/media/desktop-live-room.png" alt="Outbid Live Drop desktop buyer room showing 3 seated participants, live countdown, and 68.8ms outbid unlock banner" width="100%" />
+      <p align="center"><sub><strong>Desktop Live Drop</strong> — 3 active seats, live countdown, <code>68.8ms</code> outbid release banner, Autopilot strip, and multi-lot lineup.</sub></p>
+    </td>
+    <td width="27%" valign="top">
+      <img src="docs/media/mobile-buyer-view.png" alt="Outbid Live Drop mobile 390px buyer view" width="100%" />
+      <p align="center"><sub><strong>Mobile (390px)</strong> — Join via QR, see live seats &amp; balance, bid cleanly on phone.</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Seller Studio & Portable ECDSA-P256 Receipts
+
+<table>
+  <tr>
+    <td width="55%" valign="top">
+      <img src="docs/media/seller-studio.png" alt="Outbid Seller Studio showing event-calculated net proceeds, settlement rate, bid breakdown, liquidity reuse, and order fulfillment" width="100%" />
+      <p align="center"><sub><strong>Seller Studio</strong> — Metrics calculated from recorded auction events: net proceeds, settlement rate, manual vs. autopilot vs. rival breakdown, incentive tiers (<code>Classic 0%</code> / <code>Boost 5%</code> / <code>Supercharge 15%</code> + budget cap), and shipping / pickup QR fulfillment.</sub></p>
+    </td>
+    <td width="45%" valign="top">
+      <img src="docs/media/ecdsa-receipt.png" alt="Seller-Signed Settlement Receipt modal verified locally via browser WebCrypto" width="100%" />
+      <p align="center"><sub><strong>Seller-Signed Receipt</strong> — Local browser WebCrypto verification of <code>SHA-256(preimage)</code>, <code>SHA-256(manifest)</code>, and <code>ECDSA-P256</code> seller signature + portable <code>.json</code> export.</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Why Fiber Network
+
+| Capability | Group Chat + DMs | Card Marketplaces (e.g. Whatnot) | L1 On-Chain Escrow | **Outbid on Nervos Fiber** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Funded bid gate** | Unfunded claims | Post-win card charge (can decline) | Escrowed on-chain | **Hold Invoice confirmed (`Received`) before leaderboard** |
+| **Losing bid release** | N/A | Pre-auth holds can stack for days | L1 tx + gas required | **Off-chain `cancel_invoice` (~60–75 ms observed, $0 gas)** |
+| **Multi-lot capital reuse** | Manual | Constrained by stacked holds | Gas per bid/refund | **Same `$25` wallet drove `$78` across 4 lots (`3.12×`)** |
+| **Bidder privacy** | Public chat | Platform database | Public wallet balances on-chain | **Channel balances stay off-chain between peers** |
+| **Stablecoin pricing** | Fiat / transfer | Fiat (~11.5% total fees) | Gas-heavy ERC-20 | **Native UDT channels (xUDT testnet → mainnet USDI/RUSD)** |
+| **Outbid micro-rebates** | Impractical | Not supported | Gas exceeds sub-dollar rebates | **Optional `0% / 5% / 15%` settled over Fiber (`0x0` direct fee)** |
+
+> **Prior art acknowledgment:** Outbid's optional outbid-rebate mechanic builds on the [GBM Bid-to-Earn auction](https://equippo-demo.gbm.auction/terms-of-use) concept, adapted for fast reusable off-chain Fiber HTLCs and seller-controlled budget caps.
+
+---
+
+## Architecture & Payment Lifecycle
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Seat 1 (Ada · fnn)
+    participant S as Seller Room Engine + fnn
+    participant B as Seat 2 (Tobi · fnn)
+
+    Note over A,B: Lock-Before-Cancel inside per-lot CAS mutex
+    A->>S: Place funded bid ($10.00)
+    S-->>A: new_invoice(payment_hash only — preimage held server-side)
+    A->>S: send_payment (locks $10.00 UDT HTLC)
+    S->>S: Confirm get_invoice === Received → Promote Ada ($10.00)
+
+    B->>S: Counter-bid ($12.00)
+    S-->>B: new_invoice(payment_hash B)
+    B->>S: send_payment (locks $12.00 UDT HTLC)
+    S->>S: Confirm get_invoice(B) === Received
+    S->>A: cancel_invoice(A) → InvoiceCancelled (~63ms unlock!)
+    Note over A: $10.00 immediately spendable again + $0.30 rebate accrued
+
+    Note over S,B: Hammer Strike (Popcorn clock expires or Seller settles)
+    S->>B: settle_invoice(B, preimage_B) → Payment finalized
+    S->>A: send_payment ($0.30 accrued outbid rebate · 0x0 direct fee)
+    S->>B: Mint ECDSA-P256 Seller-Signed Receipt + Fulfillment / Digital Pass
+```
+
+---
+
+## Verified Experiment Results
+
+Every show can be exported as a self-contained JSON audit log (`GET /api/evidence/export?download=1`). The archived 4-lot Pudge Testnet run ([docs/evidence-4lot-pudge-testnet.json](docs/evidence-4lot-pudge-testnet.json)) is independently verified from raw event records — **without trusting precomputed summary fields** — by our zero-dependency script:
+
+```bash
+node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
+```
+
+**Verified output (`25/25` independent checks passed, `0` failures):**
+- **4/4 Settled Receipts:** Every lot's `SHA-256(payment_preimage) === payment_hash`, `SHA-256(manifestPayload) === manifest_sha256` (binding `lotId`, `winnerRole`, `winningAmountUnits`, `paymentHash`, `redemptionCode`), and `ECDSA-P256` seller signature (`ecdsa-p256:b7ed41c929888b46`) verified locally.
+- **Bid Attribution Recalculated from Raw Events:** `13` funded bids (`6 manual · 7 autopilot · 0 demo_rival_bot`), `3` human-controlled accounts (`2` participating across `≥ 2` distinct lots = `66.7%` return), `63.3 ms` average unlock latency across `9` releases, `$160.00` total show bid volume.
+- **Exact 4-Node UDT Supply & Channel Conservation (`$120.00 === $120.00`, `0` locked TLCs):**
+
+| Node | Captured Start | Purchases | Paid Rebates | Computed Final | Actual `fnn` Final | Delta |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Seller** | `$45.00` | `+$51.00` gross | `-$1.65` (8 paid) | `$94.35` | **`$94.35`** | `0` |
+| **Seat 1 (Ada · Autopilot)** | `$25.00` | `-$6.00` | `+$1.00` | `$20.00` | **`$20.00`** | `0` |
+| **Seat 2 (Tobi)** | `$25.00` | `-$20.00` | `+$0.60` | `$5.60` | **`$5.60`** | `0` |
+| **Seat 3 (Femi)** | `$25.00` | `-$25.00` | `+$0.05` | `$0.05` | **`$0.05`** | `0` |
+
+---
+
+## Economics & Distribution
+
+See **[docs/ECONOMICS.md](docs/ECONOMICS.md)** for the full proposed business model, unit cost breakdown, and scaling blueprint:
+
+- **Proposed production architecture for 100+ viewers:** Buyers do **not** run VPS nodes. In production, buyers run browser/mobile light nodes (`@nervosnetwork/fiber-js` WASM + JoyID passkeys) connected to a shared Fiber LSP hub (`Buyer ↔ LSP ↔ Seller`). Because Lock-Before-Cancel holds only **1 active HTLC per live lot** at steady state (briefly `2` during a handoff), a single seller node scales cleanly to hundreds of viewers.
+- **Proposed pricing vs. incumbents:** Proposed `$19/mo Pro Studio + 1.5% settled volume` (or `2.0%` pay-as-you-go) vs. Whatnot's ~`11.5%` combined commission and card fees (`~8% + 2.9% + $0.30`).
+- **Seller-controlled rebate math:** Sellers default to **Classic (`0%`)** or opt into **Boost (`5%`)** / **Supercharge (`15%`)** with an optional dollar **Max Rebate Budget Cap** — at `5%`, a single extra `$2` bid on a `$30` item leaves the seller ahead on net proceeds.
+- **Initial wedge:** Independent TCG, vinyl, vintage streetwear, and digital-collectible sellers already running recurring weekly drops inside Telegram and Discord communities with crypto-compatible buyers.
+
+---
+
+## Live vs. Planned Capabilities
+
+All payment operations in the hosted app use live `fnn v0.10.1` Fiber nodes on CKB Pudge Testnet (no simulated payment tabs remain in the application).
+
+| Component | Status | Scope & Honest Disclosure |
+| :--- | :---: | :--- |
+| **CKB & Fiber cluster (`fnn v0.10.1`)** | **Live** | 4 real `fnn Fiber v0.10.1` nodes (`seller`, `bidder_a`, `bidder_b`, `bidder_c`) on CKB Pudge Testnet. |
+| **Channel asset (`RUSD` label)** | **Live Testnet xUDT** | Hosted demo uses a **seller-minted CKB Pudge Testnet xUDT test asset** labelled `RUSD` (`scripts/setup-testnet.mjs`). Uses the identical `funding_udt_type_script` / `udt_type_script` path for mainnet `USDI`/`RUSD` via config swap. |
+| **Multiplayer seats & External QR** | **Live Managed Testnet + Self-Custodial QR** | Quick-join Seats 1–3 map to dedicated managed testnet `fnn` nodes (`$25` / `$15` dual-funded channels) for instant multi-phone testing. Self-custodial Fiber wallets can also bid concurrently via **External QR** (up to 8 open Hold Invoices per lot + `keysend` return pubkey rebates). |
+| **Funded bid gate & outbid release** | **Live** | Requires funded bids (`get_invoice === Received`) before leaderboard acceptance; outbid releases run live `cancel_invoice` (`~63–75 ms` observed on hosted testnet; network-dependent). |
+| **Outbid Autopilot & rebates** | **Live (Deterministic)** | Zero-LLM cross-lot rules engine. Seller-configured rebates (`0% / 5% / 15% / Custom + cap`) accrue on outbid and settle over Fiber at hammer strike. |
+| **Receipt verification & fulfillment** | **Live** | Local verification of `SHA-256(preimage)`, `SHA-256(manifest)`, and `ECDSA-P256` seller signature in browser WebCrypto + downloadable `.json` receipts; physical shipping / one-time pickup QR (`OB-...`) and instant SVG digital pass delivery persisted to `/data/state.json`. |
+| **Adversarial refusal suite** | **3 Live RPC + 1 Local Guard** | 3 probes execute directly against live `fnn` nodes (`Invoice is still open`, `Hash mismatch`, parallel `Promise.all` race `InvoiceCancelled`). The 4th check (`INCREMENT_BELOW_REBATE_FLOOR`) is a local pre-invoice arithmetic guard verifying sub-minimum rejection and single-party self-outbid loss (does not claim to eliminate all multi-party collusion). |
+| **Show analytics & evidence export** | **Live** | Metrics calculated from recorded auction events (captured starting balances, actual settlement outcomes, split `manual` / `autopilot` / `demo_rival_bot` counts). |
+| **Browser WASM wallets & fiat on-ramp** | **Planned** | `@nervosnetwork/fiber-js` + JoyID passkey self-custody, LSP JIT liquidity routing, and fiat on-ramps are planned post-hackathon (detailed in [docs/ECONOMICS.md](docs/ECONOMICS.md)). |
+
+---
+
+## Local Development & Tests
+
+### Zero-Binary Verification (Node.js 22+ Only)
+
+```bash
+npm install
+
+# 1. Run deterministic unit, Autopilot, ECDSA & reconciliation test suite (16/16 tests)
+npm run test:unit
+
+# 2. Independently recalculate & verify the archived 4-lot Pudge Testnet run (25/25 checks)
+node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
+
+# 3. Build TypeScript server + React frontend
+npm run build
+```
+
+### Live 4-Node Local Devnet (Requires `ckb` + `fnn` Binaries)
+
+To run the full local Fiber cluster (`npm run fiber:up` and `npm run test:live`), install **[CKB `v0.210.0+`](https://github.com/nervosnetwork/ckb/releases)** (`ckb` in `PATH`) and **[Fiber Network Node `v0.10.1`](https://github.com/nervosnetwork/fiber/releases)** (`fnn` in `PATH`), then:
+
+```bash
+# Terminal 1 — boot local ckb devnet + 4 dual-funded fnn UDT nodes
+npm run fiber:up
+
+# Terminal 2 — run live RPC integration tests or start the web app at http://127.0.0.1:3000
+npm run test:live
+npm start
+```
+
+---
+
+## Technical Evidence Appendix
+
+<details>
+<summary><strong>1. CKB Pudge Testnet Explorer Proof Transactions</strong></summary>
+
+<br />
+
+- **xUDT (`RUSD` test asset) Mint & Funding TXs:**
+  - [`0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0`](https://pudge.explorer.nervos.org/transaction/0x7c696a3f1606e3f29fb2b3a8082115f524d207b1ca9874faf0f495d249d274d0)
+  - [`0xd44891857b75fbd4fdcd4fbb8aea15bba482c4d4def8bee4b6b4ac25bb86f1ae`](https://pudge.explorer.nervos.org/transaction/0xd44891857b75fbd4fdcd4fbb8aea15bba482c4d4def8bee4b6b4ac25bb86f1ae)
+- **Dual-Funded Channel A (`Seat 1 · bidder_a 25.00 ↔ seller 15.00`):**
+  - [`0x9ec2e65256a29c6a2fdd1f26ad6ac5ebf7ff0612235c15607a42ce864cbe6f9a`](https://pudge.explorer.nervos.org/transaction/0x9ec2e65256a29c6a2fdd1f26ad6ac5ebf7ff0612235c15607a42ce864cbe6f9a)
+- **Dual-Funded Channel B (`Seat 2 · bidder_b 25.00 ↔ seller 15.00`):**
+  - [`0x6f4a062551ed7ef575848d9758185ef8524443d48761598a3a61231c466133a5`](https://pudge.explorer.nervos.org/transaction/0x6f4a062551ed7ef575848d9758185ef8524443d48761598a3a61231c466133a5)
+- **Dual-Funded Channel C (`Seat 3 · bidder_c 25.00 ↔ seller 15.00`):**
+  - [`0x53e89c42c786c4993a1a7f22b1c11a2dc08d300aa13c5c5fbd26d2a7cde982a7`](https://pudge.explorer.nervos.org/transaction/0x53e89c42c786c4993a1a7f22b1c11a2dc08d300aa13c5c5fbd26d2a7cde982a7)
+
+</details>
+
+<details>
+<summary><strong>2. Observed <code>fnn v0.10.1</code> Protocol & Engineering Findings</strong></summary>
+
+<br />
 
 Encoded directly into [server/src/fiber/client.ts](server/src/fiber/client.ts) and [server/src/fiber/channels.ts](server/src/fiber/channels.ts):
 
 1. `cancel_invoice` cancels `Received` Hold Invoices when no preimage is stored and dispatches `SettleHoldTlcSet` (`InvoiceCancelled`), freeing `offered_tlc_balance` immediately.
 2. `list_channels` keeps `local_balance` unchanged during outgoing HTLC locks and reports them in `offered_tlc_balance`; real spendable capacity is `local_balance - offered_tlc_balance`.
-3. Release `fnn v0.10.1` enforces `final_expiry_delta >= 9_600_000` ms (`0x927c00`).
-4. `node_info` returns bare 66-hex compressed secp256k1 `pubkey` (`02.../03...`, no `0x` prefix), and `send_payment` with `keysend: true` + `udt_type_script` accepts both bare and `0x`-prefixed pubkeys.
-5. `send_payment` `custom_records` requires flat `0x`-prefixed hex u32 keys (`{"0x1": "0x..."}`).
-6. Dual-funded UDT channels work cleanly when the accepting node omits `auto_accept_amount` and calls `accept_channel` with `funding_amount`.
+3. Sender-side `get_payment` returns `Success` as soon as the preimage arrives (~15–25 ms before the recipient node finishes committing `RevokeAndAck` into `local_balance`); flushing `received_tlc_balance === 0` (`waitForChannelTlcFlush`) eliminates transient intermediate balance lag.
+4. Release `fnn v0.10.1` enforces `final_expiry_delta >= 9_600_000` ms (`0x927c00`).
+5. `node_info` returns bare 66-hex compressed secp256k1 `pubkey` (`02.../03...`, no `0x` prefix), and `send_payment` with `keysend: true` + `udt_type_script` accepts both bare and `0x`-prefixed pubkeys.
+6. `send_payment` `custom_records` requires flat `0x`-prefixed hex u32 keys (`{"0x1": "0x..."}`).
+7. Dual-funded UDT channels establish cleanly when the accepting node omits `auto_accept_amount` and calls `accept_channel` with explicit `funding_amount`.
 
----
+</details>
 
-## Running Locally & Verifying Tests
+<details>
+<summary><strong>3. Key HTTP & SSE Endpoints</strong></summary>
 
-```bash
-npm install
+<br />
 
-# 1. Deterministic unit, Autopilot, ECDSA & reconciliation tests
-npm run test:unit
+- `GET /api/health` — Cluster health, `fnnVersion`, active channels, bidder seat count, and `sellerKeyFingerprint`
+- `GET /api/state` & `GET /api/stream` — Full snapshot & real-time Server-Sent Events stream
+- `GET /api/evidence/export?download=1` — Reproducible JSON show evidence package (`outbid-show-evidence/v1`)
+- `POST /api/room/join`, `/api/room/seat`, `/api/room/react`, `/api/room/active-lot` — Live multiplayer presence & multi-lot stage control
+- `POST /api/autopilot/plan`, `/api/autopilot/stop` — Deterministic cross-lot Outbid Autopilot controls
+- `POST /api/lots/:lotId/bid`, `/api/lots/:lotId/external-invoice`, `/api/lots/:lotId/settle` — Hold Invoice bidding & hammer settlement
+- `POST /api/lots/:lotId/fulfillment/{submit,dispatch,redeem,confirm}` & `GET /api/lots/:lotId/digital-pass` — Physical & digital post-hammer fulfillment
+- `POST /api/refusals/:code` — Live adversarial refusal probes
 
-# 2. Offline zero-dependency verification of the recorded 4-lot Pudge Testnet show evidence (18/18 checks)
-node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
-
-# 2. Live 4-node fnn v0.10.1 + ckb 0.210.0 devnet integration suite
-npm run test:live
-
-# 3. Run full app locally against 4 live Fiber nodes
-npm run fiber:up      # Terminal 1
-npm run build && npm start  # Terminal 2 -> http://127.0.0.1:3000
-```
+</details>
