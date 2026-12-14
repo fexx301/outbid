@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  AuctionEngine,
   computeMinimumNextBid,
   computeOutbidRebate,
   computePopcornEndsAt,
-  type AuctionEngine,
 } from "../src/engine/auctionEngine.js";
 import { RivalAutoBidder } from "../src/engine/rivalBot.js";
+import {
+  loadPersistedState,
+  savePersistedStateAtomic,
+} from "../src/engine/persistence.js";
 import type { FiberCluster } from "../src/fiber/channels.js";
 import {
   encodeCustomRecords,
@@ -130,5 +137,72 @@ describe("Outbid deterministic auction invariants", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].bidderRole, "bidder_b");
     assert.equal(calls[0].amountUsd, 14);
+  });
+
+  it("persists created drops and settled Claim Passes atomically across engine restarts", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-state-"));
+    const stateFile = path.join(tmpDir, "state.json");
+    const stubCluster = {
+      config: { udtDecimals: 8, udtSymbol: "RUSD" },
+    } as unknown as FiberCluster;
+
+    try {
+      const engine1 = new AuctionEngine(stubCluster, { stateFilePath: stateFile });
+      const created = engine1.createLot({
+        title: "2026 CKB Genesis Cap",
+        subtitle: "Limited drop",
+        category: "Streetwear",
+        sellerHandle: "@ckb.jakarta",
+        sellerLocation: "Jakarta, ID",
+        conditionBadge: "DS",
+        startPriceUsd: 15,
+        minIncrementUsd: 3,
+        rebateBps: 1500,
+        durationSecs: 45,
+        popcornWindowSecs: 10,
+      });
+
+      // Simulate a settled Claim Pass on holo-dragon-96
+      const dragon = engine1.getLot("holo-dragon-96");
+      dragon.status = "SETTLED";
+      dragon.claimPass = {
+        lotId: dragon.id,
+        lotTitle: dragon.title,
+        winnerRole: "bidder_a",
+        winnerLabel: "Judge Wallet (Node A)",
+        winningAmountUnits: parseUsdToUnits(16).toString(),
+        winningAmountDisplay: "16.00",
+        paymentHash: "0x" + "11".repeat(32),
+        paymentPreimage: "0x" + "22".repeat(32),
+        manifestSha256: "0x" + "33".repeat(32),
+        settledAt: new Date().toISOString(),
+        settleLatencyMs: 6.1,
+        totalRebatesDistributedDisplay: "0.60",
+        sellerNetProceedsDisplay: "15.40",
+        offlineVerifyFormula: "SHA-256(0x2222...) === 0x1111...",
+      };
+      engine1.flushState();
+
+      // Reload into a brand-new AuctionEngine instance (simulating Fly container restart)
+      const engine2 = new AuctionEngine(stubCluster, { stateFilePath: stateFile });
+      const reloadedCustom = engine2.getLot(created.id);
+      assert.equal(reloadedCustom.title, "2026 CKB Genesis Cap");
+      assert.equal(reloadedCustom.startPriceDisplay, "15.00");
+
+      const reloadedDragon = engine2.getLot("holo-dragon-96");
+      assert.equal(reloadedDragon.status, "SETTLED");
+      assert.equal(reloadedDragon.claimPass?.winningAmountDisplay, "16.00");
+      assert.equal(reloadedDragon.claimPass?.paymentPreimage, "0x" + "22".repeat(32));
+
+      // Verify SETTLING recovery on reload
+      const raw = loadPersistedState(stateFile);
+      assert.ok(raw);
+      raw.lots[0].status = "SETTLING";
+      savePersistedStateAtomic(stateFile, raw);
+      const recovered = loadPersistedState(stateFile);
+      assert.equal(recovered?.lots[0].status, "LIVE");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

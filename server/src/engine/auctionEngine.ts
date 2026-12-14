@@ -24,6 +24,10 @@ import {
   INITIAL_LOT_SEEDS,
   type LotSeedInput,
 } from "../lots/catalog.js";
+import {
+  loadPersistedState,
+  savePersistedStateAtomic,
+} from "./persistence.js";
 
 // --- Pure deterministic auction math helpers (directly unit-tested) ---
 
@@ -99,8 +103,13 @@ export interface PlaceBidInput {
 
 export type EngineChangeListener = (eventType: string, payload?: unknown) => void;
 
+export interface AuctionEngineOptions {
+  stateFilePath?: string | null;
+}
+
 export class AuctionEngine {
   private readonly cluster: FiberCluster;
+  private readonly stateFilePath: string | null;
   private readonly lots = new Map<string, AuctionLot>();
   // Preimages stay strictly server-side until hammer strike (settle_invoice)
   private readonly preimages = new Map<string, string>();
@@ -109,12 +118,58 @@ export class AuctionEngine {
   private readonly lastRefusals: RefusalResult[] = [];
   private readonly listeners = new Set<EngineChangeListener>();
   private tickHandle: NodeJS.Timeout | null = null;
+  private persistTimer: NodeJS.Timeout | null = null;
 
-  constructor(cluster: FiberCluster) {
+  constructor(cluster: FiberCluster, opts: AuctionEngineOptions = {}) {
     this.cluster = cluster;
+    this.stateFilePath = opts.stateFilePath ?? null;
     const dec = cluster.config.udtDecimals;
     for (const seed of INITIAL_LOT_SEEDS) {
       this.lots.set(seed.id, buildLotFromSeed(seed, dec));
+    }
+    this.restoreFromDisk();
+  }
+
+  private restoreFromDisk(): void {
+    if (!this.stateFilePath) return;
+    const saved = loadPersistedState(this.stateFilePath);
+    if (!saved) return;
+    for (const lot of saved.lots) {
+      this.lots.set(lot.id, lot);
+    }
+    for (const [hash, preimage] of Object.entries(saved.preimages)) {
+      this.preimages.set(hash, preimage);
+    }
+    this.lastRefusals.splice(0, this.lastRefusals.length, ...saved.lastRefusals.slice(0, 12));
+  }
+
+  private schedulePersist(): void {
+    if (!this.stateFilePath || this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushState();
+    }, 40);
+  }
+
+  flushState(): void {
+    if (!this.stateFilePath) return;
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    try {
+      savePersistedStateAtomic(this.stateFilePath, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        lots: Array.from(this.lots.values()),
+        preimages: Object.fromEntries(this.preimages.entries()),
+        lastRefusals: this.lastRefusals.slice(0, 12),
+      });
+    } catch (err) {
+      console.error(
+        `Outbid persistence failed writing ${this.stateFilePath}:`,
+        err instanceof Error ? err.message : err
+      );
     }
   }
 
@@ -141,6 +196,7 @@ export class AuctionEngine {
       clearInterval(handle);
     }
     this.externalPollers.clear();
+    this.flushState();
   }
 
   onChange(listener: EngineChangeListener): () => void {
@@ -149,6 +205,15 @@ export class AuctionEngine {
   }
 
   private emit(eventType: string, payload?: unknown): void {
+    if (
+      eventType === "lot_created" ||
+      eventType === "lot_settled" ||
+      eventType === "lot_reset"
+    ) {
+      this.flushState();
+    } else {
+      this.schedulePersist();
+    }
     for (const l of this.listeners) l(eventType, payload);
   }
 

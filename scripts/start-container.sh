@@ -90,7 +90,8 @@ else
   export FIBER_RUNTIME_PATH="$RUNTIME_DIR/runtime.json"
 fi
 
-echo "Starting Outbid HTTP/SSE server on 0.0.0.0:${PORT:-3000}..."
+export OUTBID_STATE_PATH="$DATA_DIR/state.json"
+echo "Starting Outbid HTTP/SSE server on 0.0.0.0:${PORT:-3000} (state: $OUTBID_STATE_PATH)..."
 node "$APP_DIR/dist/server/index.js" &
 SERVER_PID=$!
 PIDS+=($SERVER_PID)

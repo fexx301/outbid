@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FiberCluster, loadFiberRuntimeConfig } from "./fiber/channels.js";
 import { AuctionEngine, AuctionRefusalError } from "./engine/auctionEngine.js";
+import { resolveStateFilePath } from "./engine/persistence.js";
 import { RivalAutoBidder } from "./engine/rivalBot.js";
 import { sha256Hex } from "./fiber/client.js";
 import type { AppSnapshot, BidderRole, PaymentRail, RefusalCode } from "./types.js";
@@ -48,7 +49,8 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   const cluster = new FiberCluster(runtimeCfg);
   await cluster.connect();
 
-  const engine = new AuctionEngine(cluster);
+  const stateFilePath = resolveStateFilePath(rootDir);
+  const engine = new AuctionEngine(cluster, { stateFilePath });
   engine.startClock();
 
   const rivalBot = new RivalAutoBidder(engine, cluster);
