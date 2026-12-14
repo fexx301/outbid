@@ -1,0 +1,9 @@
+node_modules/
+dist/
+web/dist/
+.env
+.env.local
+.fiber-runtime/
+.fiber-bin/
+*.log
+.DS_Store
