@@ -306,18 +306,44 @@ export interface AutopilotPlan {
   updatedAt: string;
 }
 
+export interface BuyerSeatSummary {
+  role: BidderRole;
+  startingBalanceUnits: string | null;
+  startingBalanceDisplay: string | null;
+  totalFundedVolumeUnits: string;
+  totalFundedVolumeDisplay: string;
+  manualBidsCount: number;
+  autopilotBidsCount: number;
+  lotsEnteredCount: number;
+  successfulReleasesCount: number;
+  itemsWonCount: number;
+  purchasesSpentUnits: string;
+  purchasesSpentDisplay: string;
+  rebatesReceivedUnits: string;
+  rebatesReceivedDisplay: string;
+  rebatesPendingUnits: string;
+  rebatesPendingDisplay: string;
+  liquidityReuseMultiplier: number | null;
+}
+
 export interface ShowMetrics {
   lotsListed: number;
   lotsSold: number;
   lotsLive: number;
-  /** Distinct human bidder identities (excludes Auto-Rival bot). */
+  /** Distinct human-controlled bidder accounts (manual or Autopilot-authorized; excludes demo Auto-Rival bot). */
   uniqueBidders: number;
-  /** Distinct human bidders who placed funded bids across >= 2 distinct lots. */
+  /** Distinct human-controlled accounts participating across >= 2 distinct lots. */
   repeatBidders: number;
-  /** Percentage of human unique bidders participating across >= 2 distinct lots. */
+  /** Percentage of human-controlled accounts participating across >= 2 distinct lots. */
   returningParticipationPct: number | null;
   totalFundedBids: number;
+  /** Direct human-clicked bids (excludes Autopilot and Auto-Rival). */
+  manualBidsCount: number;
+  /** Human-authorized deterministic Autopilot bids. */
+  autopilotBidsCount: number;
+  /** Combined non-bot human-owned bids (manualBidsCount + autopilotBidsCount). */
   humanFundedBids: number;
+  /** Demonstration Auto-Rival bot bids. */
   botBidsCount: number;
   grossSalesDisplay: string;
   rebatesAccruedDisplay: string;
@@ -338,7 +364,8 @@ export interface ShowMetrics {
   totalFundedVolumeDisplay: string;
   peakBidderVolumeDisplay: string;
   peakBidderLabel: string | null;
-  startingSeatBalanceDisplay: string;
+  /** Actual captured starting balance for the peak seat (null if uncaptured / external wallet). */
+  startingSeatBalanceDisplay: string | null;
   liquidityReuseMultiplier: number | null;
   earnedRebatesByRole: Record<BidderRole, string>;
 }
@@ -364,6 +391,7 @@ export interface AppSnapshot {
   };
   room: RoomSnapshot;
   showMetrics: ShowMetrics;
+  buyerSummaries: Record<BidderRole, BuyerSeatSummary>;
   autopilotPlans: AutopilotPlan[];
   lots: AuctionLot[];
   channels: ChannelSnapshot[];

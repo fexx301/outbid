@@ -103,6 +103,7 @@ async function buildSnapshot(
     },
     room: room.getSnapshot(Date.now(), engine.getProtectedLeadingRoles()),
     showMetrics: engine.getShowMetrics(),
+    buyerSummaries: engine.getBuyerSeatSummaries(),
     autopilotPlans: autopilot.getPlans(),
     lots: engine.getLots(),
     channels,
@@ -119,6 +120,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   const stateFilePath = resolveStateFilePath(rootDir);
   const engine = new AuctionEngine(cluster, { stateFilePath });
+  await engine.captureStartingBalances();
   const initialLots = engine.getLots();
   const initialActive =
     initialLots.find((l) => l.status === "LIVE")?.id ?? initialLots[0]?.id ?? "holo-dragon-96";
@@ -220,6 +222,27 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.get("/api/state", async (_req, res) => {
     try {
       res.json(await buildSnapshot(cluster, engine, room, autopilot));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get("/api/evidence/export", async (req, res) => {
+    try {
+      const channels = await cluster.getChannelSnapshots();
+      const pkg = engine.buildShowEvidencePackage({
+        channels,
+        roomCode: room.code,
+        roomTitle: room.title,
+        hostHandle: room.hostHandle,
+      });
+      if (req.query.download === "1") {
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="outbid-evidence-${room.code.toLowerCase()}.json"`
+        );
+      }
+      res.json(pkg);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

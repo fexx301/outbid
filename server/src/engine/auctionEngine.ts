@@ -6,6 +6,8 @@ import type {
   AuctionLot,
   BidderRole,
   BidRecord,
+  BuyerSeatSummary,
+  ChannelSnapshot,
   ClaimPass,
   ExternalPendingBid,
   FulfillmentRecord,
@@ -142,6 +144,8 @@ export class AuctionEngine {
   private readonly lastRefusals: RefusalResult[] = [];
   private readonly listeners = new Set<EngineChangeListener>();
   private settlementStats: SettlementStats = { attempted: 0, succeeded: 0, failed: 0 };
+  /** Captured actual channel local_balance (in UDT units) per role at show start (never hardcoded). */
+  private startingBalances: Record<string, string> = {};
   private tickHandle: NodeJS.Timeout | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
 
@@ -186,6 +190,36 @@ export class AuctionEngine {
     if (saved.settlementStats) {
       this.settlementStats = { ...saved.settlementStats };
     }
+    if (saved.startingBalances) {
+      this.startingBalances = { ...saved.startingBalances };
+    }
+  }
+
+  /**
+   * Records actual live Fiber channel local_balance as each role's starting balance
+   * when the show begins or resets (never assumes a fixed $25 denominator).
+   */
+  async captureStartingBalances(opts: { forceOverwrite?: boolean; channels?: ChannelSnapshot[] } = {}): Promise<void> {
+    if (typeof this.cluster.getChannelSnapshots !== "function" && !opts.channels) return;
+    try {
+      const snaps = opts.channels ?? (await this.cluster.getChannelSnapshots());
+      let changed = false;
+      for (const ch of snaps) {
+        if (!opts.forceOverwrite && this.startingBalances[ch.role]) continue;
+        const rawUnits = ch.localUnits ?? ch.spendableUnits;
+        if (rawUnits && /^\d+$/.test(rawUnits) && BigInt(rawUnits) > 0n) {
+          this.startingBalances[ch.role] = rawUnits;
+          changed = true;
+        }
+      }
+      if (changed) this.schedulePersist();
+    } catch {
+      // Ignore transient capture errors; will retry before first bid
+    }
+  }
+
+  getStartingBalances(): Record<string, string> {
+    return { ...this.startingBalances };
   }
 
   private schedulePersist(): void {
@@ -210,6 +244,7 @@ export class AuctionEngine {
         preimages: Object.fromEntries(this.preimages.entries()),
         lastRefusals: this.lastRefusals.slice(0, 12),
         settlementStats: { ...this.settlementStats },
+        startingBalances: { ...this.startingBalances },
       });
     } catch (err) {
       console.error(
@@ -304,13 +339,85 @@ export class AuctionEngine {
     return this.lastRefusals.slice(0, 12);
   }
 
+  getBuyerSeatSummaries(): Record<BidderRole, BuyerSeatSummary> {
+    const dec = this.cluster.config.udtDecimals;
+    const lots = this.getLots();
+    const roles: BidderRole[] = ["bidder_a", "bidder_b", "bidder_c"];
+    const result = {} as Record<BidderRole, BuyerSeatSummary>;
+
+    for (const role of roles) {
+      const startUnitsStr = this.startingBalances[role] ?? null;
+      const startUnits = startUnitsStr ? BigInt(startUnitsStr) : null;
+      let totalVol = 0n;
+      let manualBidsCount = 0;
+      let autopilotBidsCount = 0;
+      let successfulReleasesCount = 0;
+      let itemsWonCount = 0;
+      let purchasesSpent = 0n;
+      let rebatesReceived = 0n;
+      let rebatesPending = 0n;
+      const lotsEntered = new Set<string>();
+
+      for (const lot of lots) {
+        for (const bid of lot.bids) {
+          if (bid.status === "REFUSED" || bid.bidderRole !== role) continue;
+          const isBot = Boolean(bid.isAutoRival) || bid.bidderLabel.includes("Auto-Rival");
+          if (isBot) continue;
+          lotsEntered.add(lot.id);
+          totalVol += BigInt(bid.amountUnits);
+          if (bid.isAutopilot) autopilotBidsCount++;
+          else manualBidsCount++;
+          if (bid.status === "OUTBID_RELEASED") successfulReleasesCount++;
+        }
+        if (lot.status === "SETTLED" && lot.claimPass?.winnerRole === role) {
+          itemsWonCount++;
+          purchasesSpent += BigInt(lot.claimPass.winningAmountUnits);
+        }
+        for (const reb of lot.rebates) {
+          if (reb.bidderRole !== role) continue;
+          const u = BigInt(reb.amountUnits);
+          if (reb.status === "PAID") rebatesReceived += u;
+          else if (reb.status === "ACCRUED") rebatesPending += u;
+        }
+      }
+
+      const mult =
+        startUnits && startUnits > 0n && totalVol > 0n
+          ? Math.round((Number(totalVol) / Number(startUnits)) * 100) / 100
+          : null;
+
+      result[role] = {
+        role,
+        startingBalanceUnits: startUnitsStr,
+        startingBalanceDisplay: startUnitsStr ? formatUnits(startUnitsStr, dec) : null,
+        totalFundedVolumeUnits: totalVol.toString(),
+        totalFundedVolumeDisplay: formatUnits(totalVol, dec),
+        manualBidsCount,
+        autopilotBidsCount,
+        lotsEnteredCount: lotsEntered.size,
+        successfulReleasesCount,
+        itemsWonCount,
+        purchasesSpentUnits: purchasesSpent.toString(),
+        purchasesSpentDisplay: formatUnits(purchasesSpent, dec),
+        rebatesReceivedUnits: rebatesReceived.toString(),
+        rebatesReceivedDisplay: formatUnits(rebatesReceived, dec),
+        rebatesPendingUnits: rebatesPending.toString(),
+        rebatesPendingDisplay: formatUnits(rebatesPending, dec),
+        liquidityReuseMultiplier: mult,
+      };
+    }
+
+    return result;
+  }
+
   getShowMetrics(): ShowMetrics {
     const dec = this.cluster.config.udtDecimals;
     const lots = this.getLots();
     let lotsSold = 0;
     let lotsLive = 0;
     let totalFundedBids = 0;
-    let humanFundedBids = 0;
+    let manualBidsCount = 0;
+    let autopilotBidsCount = 0;
     let botBidsCount = 0;
     let grossSalesUnits = 0n;
     let rebatesAccruedUnits = 0n;
@@ -322,10 +429,13 @@ export class AuctionEngine {
     let ordersCompleted = 0;
     let totalFundedVolumeUnits = 0n;
 
-    // Track distinct lots participated in per HUMAN identity (strict cross-lot repeat bidder metric)
+    // Track distinct lots participated in per HUMAN-CONTROLLED account (strict cross-lot repeat metric)
     const humanLotsByBidder = new Map<string, Set<string>>();
-    // Track cumulative funded volume per seat / human bidder for Fiber liquidity-reuse ratio
-    const volumeByWallet = new Map<string, { label: string; units: bigint }>();
+    // Track cumulative funded volume per wallet key for actual Fiber liquidity-reuse ratio
+    const volumeByWallet = new Map<
+      string,
+      { label: string; units: bigint; role: BidderRole | "external" }
+    >();
     const unlockLatencies: number[] = [];
     const earnedByRole: Record<BidderRole, bigint> = {
       bidder_a: 0n,
@@ -365,7 +475,9 @@ export class AuctionEngine {
         if (isBot) {
           botBidsCount++;
         } else {
-          humanFundedBids++;
+          if (bid.isAutopilot) autopilotBidsCount++;
+          else manualBidsCount++;
+
           const humanKey =
             bid.sessionId ??
             (bid.bidderRole !== "external"
@@ -387,6 +499,7 @@ export class AuctionEngine {
           volumeByWallet.set(walletKey, {
             label: existingVol?.label ?? cleanLabel,
             units: (existingVol?.units ?? 0n) + bidUnits,
+            role: bid.bidderRole,
           });
         }
 
@@ -422,16 +535,24 @@ export class AuctionEngine {
 
     let peakBidderVolumeUnits = 0n;
     let peakBidderLabel: string | null = null;
+    let peakBidderRole: BidderRole | "external" | null = null;
     for (const entry of volumeByWallet.values()) {
       if (entry.units > peakBidderVolumeUnits) {
         peakBidderVolumeUnits = entry.units;
         peakBidderLabel = entry.label;
+        peakBidderRole = entry.role;
       }
     }
-    const startingSeatUnits = parseUsdToUnits(25, dec);
+
+    // Use ACTUAL captured starting balance for the peak seat (never assume hardcoded $25)
+    const peakStartUnitsStr =
+      peakBidderRole && peakBidderRole !== "external"
+        ? this.startingBalances[peakBidderRole] ?? null
+        : null;
+    const peakStartUnits = peakStartUnitsStr ? BigInt(peakStartUnitsStr) : null;
     const liquidityReuseMultiplier =
-      peakBidderVolumeUnits > 0n
-        ? Math.round((Number(peakBidderVolumeUnits) / Number(startingSeatUnits)) * 100) / 100
+      peakBidderVolumeUnits > 0n && peakStartUnits && peakStartUnits > 0n
+        ? Math.round((Number(peakBidderVolumeUnits) / Number(peakStartUnits)) * 100) / 100
         : null;
 
     const sellerNetUnits =
@@ -457,7 +578,9 @@ export class AuctionEngine {
       repeatBidders,
       returningParticipationPct,
       totalFundedBids,
-      humanFundedBids,
+      manualBidsCount,
+      autopilotBidsCount,
+      humanFundedBids: manualBidsCount + autopilotBidsCount,
       botBidsCount,
       grossSalesDisplay: formatUnits(grossSalesUnits, dec),
       rebatesAccruedDisplay: formatUnits(rebatesAccruedUnits, dec),
@@ -477,13 +600,180 @@ export class AuctionEngine {
       totalFundedVolumeDisplay: formatUnits(totalFundedVolumeUnits, dec),
       peakBidderVolumeDisplay: formatUnits(peakBidderVolumeUnits, dec),
       peakBidderLabel,
-      startingSeatBalanceDisplay: formatUnits(startingSeatUnits, dec),
+      startingSeatBalanceDisplay: peakStartUnitsStr
+        ? formatUnits(peakStartUnitsStr, dec)
+        : null,
       liquidityReuseMultiplier,
       earnedRebatesByRole: {
         bidder_a: formatUnits(earnedByRole.bidder_a, dec),
         bidder_b: formatUnits(earnedByRole.bidder_b, dec),
         bidder_c: formatUnits(earnedByRole.bidder_c, dec),
       },
+    };
+  }
+
+  /**
+   * Builds a complete, independently verifiable JSON evidence package (Experiment C):
+   * starting balances, chronological bids (manual vs autopilot vs demo bot),
+   * outbid releases, ECDSA-signed settlement receipts, rebate payouts, final balances,
+   * and exact per-wallet balance conservation checks.
+   */
+  buildShowEvidencePackage(opts: {
+    channels: ChannelSnapshot[];
+    roomCode: string;
+    roomTitle: string;
+    hostHandle: string;
+  }) {
+    const dec = this.cluster.config.udtDecimals;
+    const lots = this.getLots();
+    const metrics = this.getShowMetrics();
+    const buyerSummaries = this.getBuyerSeatSummaries();
+
+    const chronologicalBids = lots
+      .flatMap((lot) =>
+        lot.bids.map((b) => ({
+          lotId: lot.id,
+          lotTitle: lot.title,
+          bidId: b.id,
+          createdAt: b.createdAt,
+          bidderRole: b.bidderRole,
+          bidderLabel: b.bidderLabel,
+          bidKind:
+            Boolean(b.isAutoRival) || b.bidderLabel.includes("Auto-Rival")
+              ? "demo_rival_bot"
+              : b.isAutopilot
+                ? "autopilot"
+                : "manual",
+          amountUnits: b.amountUnits,
+          amountDisplay: b.amountDisplay,
+          incrementDisplay: b.incrementDisplay,
+          status: b.status,
+          paymentHash: b.paymentHash,
+          lockLatencyMs: b.lockLatencyMs,
+          cancelLatencyMs: b.cancelLatencyMs ?? null,
+          settleLatencyMs: b.settleLatencyMs ?? null,
+          rebateAccruedDisplay: b.rebateAccruedDisplay,
+        }))
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+    const successfulReleases = chronologicalBids.filter(
+      (b) => b.status === "OUTBID_RELEASED"
+    );
+
+    const settlementReceipts = lots
+      .filter((l) => l.status === "SETTLED" && l.claimPass)
+      .map((l) => ({
+        lotId: l.id,
+        lotTitle: l.title,
+        incentiveMode: l.incentiveMode,
+        rebateBps: l.rebateBps,
+        claimPass: l.claimPass,
+        fulfillmentStatus: l.fulfillment?.status ?? null,
+        redemptionCode: l.fulfillment?.redemptionCode ?? null,
+      }));
+
+    const rebatePayments = lots.flatMap((lot) =>
+      lot.rebates.map((r) => ({
+        lotId: lot.id,
+        lotTitle: lot.title,
+        rebateId: r.id,
+        bidId: r.bidId,
+        bidderRole: r.bidderRole,
+        bidderLabel: r.bidderLabel,
+        fromBidJumpDisplay: r.fromBidJumpDisplay,
+        amountUnits: r.amountUnits,
+        amountDisplay: r.amountDisplay,
+        status: r.status,
+        payoutMode: r.payoutMode ?? null,
+        paymentHash: r.paymentHash ?? null,
+        paidLatencyMs: r.paidLatencyMs ?? null,
+        feeUnits: r.feeUnits ?? null,
+      }))
+    );
+
+    const startingBalancesDisplay = Object.fromEntries(
+      Object.entries(this.startingBalances).map(([role, units]) => [
+        role,
+        { units, display: formatUnits(units, dec) },
+      ])
+    );
+
+    const balanceReconciliation = opts.channels.map((ch) => {
+      const startUnitsStr = this.startingBalances[ch.role] ?? null;
+      const startUnits = startUnitsStr ? BigInt(startUnitsStr) : null;
+      const finalLocal = BigInt(ch.localUnits);
+      let expectedUnits: bigint | null = null;
+      let deltaUnits: bigint | null = null;
+      let reconciled: boolean | null = null;
+
+      if (startUnits !== null) {
+        if (ch.role === "seller") {
+          const gross = lots.reduce(
+            (acc, l) => acc + (l.claimPass ? BigInt(l.claimPass.winningAmountUnits) : 0n),
+            0n
+          );
+          const paidRebates = lots.reduce(
+            (acc, l) =>
+              acc +
+              l.rebates.reduce(
+                (rAcc, r) => rAcc + (r.status === "PAID" ? BigInt(r.amountUnits) : 0n),
+                0n
+              ),
+            0n
+          );
+          expectedUnits = startUnits + gross - paidRebates;
+        } else {
+          const sum = buyerSummaries[ch.role as BidderRole];
+          expectedUnits =
+            startUnits + BigInt(sum.rebatesReceivedUnits) - BigInt(sum.purchasesSpentUnits);
+        }
+        deltaUnits = finalLocal - expectedUnits;
+        reconciled = deltaUnits === 0n;
+      }
+
+      return {
+        role: ch.role,
+        label: ch.label,
+        startingBalanceDisplay: startUnitsStr ? formatUnits(startUnitsStr, dec) : null,
+        expectedFinalBalanceDisplay:
+          expectedUnits !== null ? formatUnits(expectedUnits, dec) : null,
+        actualFinalLocalDisplay: ch.localDisplay,
+        actualFinalSpendableDisplay: ch.spendableDisplay,
+        offeredTlcDisplay: ch.offeredTlcDisplay,
+        deltaUnits: deltaUnits !== null ? deltaUnits.toString() : null,
+        reconciled,
+      };
+    });
+
+    return {
+      schema: "outbid-show-evidence/v1",
+      exportedAt: new Date().toISOString(),
+      disclosure:
+        "Cumulative funded bid volume reflects sequential Hold Invoice locks on testnet xUDT channels where losing bids unlock for reuse — not simultaneous purchasing power or realized revenue.",
+      room: {
+        code: opts.roomCode,
+        title: opts.roomTitle,
+        hostHandle: opts.hostHandle,
+      },
+      network: {
+        network: this.cluster.config.network,
+        fnnVersion: this.cluster.fnnVersion,
+        udtSymbol: this.cluster.config.udtSymbol,
+        udtDecimals: dec,
+        udtCodeHash: this.cluster.config.udtTypeScript.code_hash,
+        fundingTxHashes: this.cluster.config.fundingTxHashes ?? [],
+        sellerSigner: this.getSellerSignerInfo(),
+      },
+      startingBalances: startingBalancesDisplay,
+      finalBalances: opts.channels,
+      balanceReconciliation,
+      reconciledSellerSummary: metrics,
+      buyerSeatSummaries: buyerSummaries,
+      chronologicalBids,
+      successfulReleases,
+      settlementReceipts,
+      rebatePayments,
     };
   }
 
@@ -593,6 +883,11 @@ export class AuctionEngine {
   }> {
     if (typeof this.cluster.hasBidder === "function" && !this.cluster.hasBidder(input.bidderRole)) {
       throw new Error(`Bidder node ${input.bidderRole} is not active on this cluster`);
+    }
+
+    // Ensure actual starting channel balances are recorded before the first funded bid
+    if (!this.startingBalances[input.bidderRole]) {
+      await this.captureStartingBalances();
     }
 
     const dec = this.cluster.config.udtDecimals;
@@ -1115,6 +1410,9 @@ export class AuctionEngine {
               `Settlement verification failed: status=${payment.status} preimageMatch=${payment.payment_preimage === preimage}`
             );
           }
+          if (typeof this.cluster.waitForChannelTlcFlush === "function") {
+            await this.cluster.waitForChannelTlcFlush(winnerBid.bidderRole);
+          }
         }
         settleLatencyMs = Math.round((performance.now() - tSettle) * 100) / 100;
         winnerBid.status = "WON_SETTLED";
@@ -1189,6 +1487,12 @@ export class AuctionEngine {
           if (payment.status === "Success") {
             rebate.status = "PAID";
             distributedRebatesUnits += rebateUnits;
+            if (
+              rebate.bidderRole !== "external" &&
+              typeof this.cluster.waitForChannelTlcFlush === "function"
+            ) {
+              await this.cluster.waitForChannelTlcFlush(rebate.bidderRole);
+            }
           } else {
             rebate.status = "FAILED";
             rebate.error = payment.failed_error ?? "Rebate payment failed";
@@ -1458,6 +1762,8 @@ export class AuctionEngine {
         await this.cluster.rebalanceBidderTo(r, target).catch(() => {});
       }
     }
+    this.startingBalances = {};
+    await this.captureStartingBalances({ forceOverwrite: true });
     this.emit("lot_reset", { showReset: true });
     return this.getLots();
   }

@@ -260,6 +260,27 @@ export class FiberCluster {
     return snapshots;
   }
 
+  async waitForChannelTlcFlush(
+    role: BidderRole,
+    timeoutMs = 1800,
+    pollMs = 25
+  ): Promise<void> {
+    if (!this.hasBidder(role)) return;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const chList = await this.clients[role].listChannels(this.pubkeys.seller);
+      const ch = this.pickUdtChannel(chList);
+      if (
+        ch &&
+        BigInt(ch.received_tlc_balance) === 0n &&
+        BigInt(ch.offered_tlc_balance) === 0n
+      ) {
+        return;
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  }
+
   async rebalanceBidderTo(
     role: BidderRole,
     targetUnits: bigint
@@ -292,6 +313,7 @@ export class FiberCluster {
         summary: `Rebalance +${formatUnits(diff)} RUSD -> ${role}`,
       });
       await this.clients.seller.waitPaymentTerminal(inv.invoice.data.payment_hash);
+      await this.waitForChannelTlcFlush(role);
       return { movedUnits: diff, direction: "seller_to_bidder" };
     } else {
       const excess = -diff;
@@ -305,6 +327,7 @@ export class FiberCluster {
         summary: `Rebalance -${formatUnits(excess)} RUSD ${role} -> seller`,
       });
       await this.clients[role].waitPaymentTerminal(inv.invoice.data.payment_hash);
+      await this.waitForChannelTlcFlush(role);
       return { movedUnits: excess, direction: "bidder_to_seller" };
     }
   }

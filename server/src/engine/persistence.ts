@@ -17,6 +17,8 @@ export interface PersistedEngineState {
   preimages: Record<string, string>;
   lastRefusals: RefusalResult[];
   settlementStats?: SettlementStats;
+  /** Captured actual channel local_balance (in UDT units) per node at show start. */
+  startingBalances?: Record<string, string>;
 }
 
 export function resolveStateFilePath(rootDir: string): string | null {
@@ -94,6 +96,15 @@ export function loadPersistedState(
             failed: 0,
           };
 
+    const startingBalances: Record<string, string> =
+      parsed.startingBalances && typeof parsed.startingBalances === "object"
+        ? Object.fromEntries(
+            Object.entries(parsed.startingBalances).filter(
+              ([, v]) => typeof v === "string" && /^\d+$/.test(v)
+            )
+          )
+        : {};
+
     return {
       version: 1,
       savedAt:
@@ -104,6 +115,7 @@ export function loadPersistedState(
       preimages,
       lastRefusals,
       settlementStats,
+      startingBalances,
     };
   } catch (err) {
     console.warn(
