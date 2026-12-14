@@ -106,6 +106,8 @@ export interface BidRecord {
   bidderRole: BidderRole | "external";
   bidderLabel: string;
   sessionId?: string;
+  isAutoRival?: boolean;
+  isAutopilot?: boolean;
   amountUnits: string;
   amountDisplay: string;
   incrementUnits: string;
@@ -154,6 +156,12 @@ export interface ClaimPass {
   paymentPreimage: string;
   manifestPayload: string;
   manifestSha256: string;
+  redemptionCode?: string;
+  sellerHandle?: string;
+  signatureAlgorithm?: "ECDSA-P256-SHA256";
+  sellerKeyFingerprint?: string;
+  sellerPublicKeyJwk?: Record<string, unknown>;
+  sellerSignatureHex?: string;
   settledAt: string;
   settleLatencyMs: number;
   totalRebatesDistributedDisplay: string;
@@ -280,21 +288,58 @@ export interface RoomSnapshot {
   recentReactions: RoomReaction[];
 }
 
+export interface AutopilotPlan {
+  role: BidderRole;
+  nickname: string;
+  enabled: boolean;
+  hardSpendCapUsd: number;
+  hardSpendCapDisplay: string;
+  spentUsd: number;
+  spentDisplay: string;
+  remainingCapDisplay: string;
+  maxWins: number;
+  winsCount: number;
+  lotMaxBidsUsd: Record<string, number>;
+  combinedMaxUsd: number;
+  bidsPlacedCount: number;
+  lastActionNote: string;
+  updatedAt: string;
+}
+
 export interface ShowMetrics {
   lotsListed: number;
   lotsSold: number;
   lotsLive: number;
+  /** Distinct human bidder identities (excludes Auto-Rival bot). */
   uniqueBidders: number;
+  /** Distinct human bidders who placed funded bids across >= 2 distinct lots. */
   repeatBidders: number;
+  /** Percentage of human unique bidders participating across >= 2 distinct lots. */
+  returningParticipationPct: number | null;
   totalFundedBids: number;
+  humanFundedBids: number;
+  botBidsCount: number;
   grossSalesDisplay: string;
+  rebatesAccruedDisplay: string;
   rebatesDistributedDisplay: string;
+  rebatesPaidCount: number;
+  rebatesPendingOrFailedCount: number;
   sellerNetProceedsDisplay: string;
+  /** Derived directly from actual settle_invoice outcomes (never hardcoded). */
+  settlementAttempts: number;
+  settlementSucceeded: number;
+  settlementFailed: number;
   unpaidWinningBids: number;
+  settlementRatePct: number | null;
   ordersPaid: number;
   ordersDispatched: number;
   ordersCompleted: number;
   averageUnlockMs: number | null;
+  totalFundedVolumeDisplay: string;
+  peakBidderVolumeDisplay: string;
+  peakBidderLabel: string | null;
+  startingSeatBalanceDisplay: string;
+  liquidityReuseMultiplier: number | null;
   earnedRebatesByRole: Record<BidderRole, string>;
 }
 
@@ -314,9 +359,12 @@ export interface AppSnapshot {
     fundingTxHashes?: string[];
     ckbExplorerBase?: string;
     bidderSeatsCount: number;
+    sellerKeyFingerprint: string;
+    sellerPublicKeyJwk: Record<string, unknown>;
   };
   room: RoomSnapshot;
   showMetrics: ShowMetrics;
+  autopilotPlans: AutopilotPlan[];
   lots: AuctionLot[];
   channels: ChannelSnapshot[];
   rpcLogs: RpcLogEntry[];

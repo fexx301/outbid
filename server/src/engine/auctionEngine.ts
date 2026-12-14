@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import QRCode from "qrcode";
+import { SellerReceiptSigner } from "../crypto/sellerSigner.js";
 import type {
   AuctionLot,
   BidderRole,
@@ -33,6 +35,7 @@ import {
 import {
   loadPersistedState,
   savePersistedStateAtomic,
+  type SettlementStats,
 } from "./persistence.js";
 
 // --- Pure deterministic auction math helpers (directly unit-tested) ---
@@ -113,12 +116,15 @@ export interface PlaceBidInput {
   rail?: PaymentRail;
   bidderLabel?: string;
   sessionId?: string;
+  isAutoRival?: boolean;
+  isAutopilot?: boolean;
 }
 
 export type EngineChangeListener = (eventType: string, payload?: unknown) => void;
 
 export interface AuctionEngineOptions {
   stateFilePath?: string | null;
+  signerKeyFilePath?: string | null;
 }
 
 const MAX_CONCURRENT_EXTERNAL_INVOICES_PER_LOT = 8;
@@ -126,6 +132,7 @@ const MAX_CONCURRENT_EXTERNAL_INVOICES_PER_LOT = 8;
 export class AuctionEngine {
   private readonly cluster: FiberCluster;
   private readonly stateFilePath: string | null;
+  private readonly sellerSigner: SellerReceiptSigner;
   private readonly lots = new Map<string, AuctionLot>();
   // Preimages stay strictly server-side until hammer strike (settle_invoice)
   private readonly preimages = new Map<string, string>();
@@ -134,17 +141,35 @@ export class AuctionEngine {
   private readonly externalPollers = new Map<string, { lotId: string; handle: NodeJS.Timeout }>();
   private readonly lastRefusals: RefusalResult[] = [];
   private readonly listeners = new Set<EngineChangeListener>();
+  private settlementStats: SettlementStats = { attempted: 0, succeeded: 0, failed: 0 };
   private tickHandle: NodeJS.Timeout | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
 
   constructor(cluster: FiberCluster, opts: AuctionEngineOptions = {}) {
     this.cluster = cluster;
     this.stateFilePath = opts.stateFilePath ?? null;
+    const signerPath =
+      opts.signerKeyFilePath !== undefined
+        ? opts.signerKeyFilePath
+        : this.stateFilePath
+          ? path.join(path.dirname(this.stateFilePath), "seller-signing-key.json")
+          : null;
+    this.sellerSigner = new SellerReceiptSigner(signerPath);
     const dec = cluster.config.udtDecimals;
     for (const seed of INITIAL_LOT_SEEDS) {
       this.lots.set(seed.id, buildLotFromSeed(seed, dec));
     }
     this.restoreFromDisk();
+  }
+
+  getSellerSignerInfo(): {
+    keyFingerprint: string;
+    publicKeyJwk: Record<string, unknown>;
+  } {
+    return {
+      keyFingerprint: this.sellerSigner.keyFingerprint,
+      publicKeyJwk: this.sellerSigner.publicKeyJwk,
+    };
   }
 
   private restoreFromDisk(): void {
@@ -158,6 +183,9 @@ export class AuctionEngine {
       this.preimages.set(hash, preimage);
     }
     this.lastRefusals.splice(0, this.lastRefusals.length, ...saved.lastRefusals.slice(0, 12));
+    if (saved.settlementStats) {
+      this.settlementStats = { ...saved.settlementStats };
+    }
   }
 
   private schedulePersist(): void {
@@ -181,6 +209,7 @@ export class AuctionEngine {
         lots: Array.from(this.lots.values()),
         preimages: Object.fromEntries(this.preimages.entries()),
         lastRefusals: this.lastRefusals.slice(0, 12),
+        settlementStats: { ...this.settlementStats },
       });
     } catch (err) {
       console.error(
@@ -226,6 +255,7 @@ export class AuctionEngine {
     if (
       eventType === "lot_created" ||
       eventType === "lot_settled" ||
+      eventType === "settlement_failed" ||
       eventType === "lot_reset" ||
       eventType === "fulfillment_updated"
     ) {
@@ -280,13 +310,22 @@ export class AuctionEngine {
     let lotsSold = 0;
     let lotsLive = 0;
     let totalFundedBids = 0;
+    let humanFundedBids = 0;
+    let botBidsCount = 0;
     let grossSalesUnits = 0n;
+    let rebatesAccruedUnits = 0n;
     let rebatesDistributedUnits = 0n;
+    let rebatesPaidCount = 0;
+    let rebatesPendingOrFailedCount = 0;
     let ordersPaid = 0;
     let ordersDispatched = 0;
     let ordersCompleted = 0;
+    let totalFundedVolumeUnits = 0n;
 
-    const bidderBidCounts = new Map<string, number>();
+    // Track distinct lots participated in per HUMAN identity (strict cross-lot repeat bidder metric)
+    const humanLotsByBidder = new Map<string, Set<string>>();
+    // Track cumulative funded volume per seat / human bidder for Fiber liquidity-reuse ratio
+    const volumeByWallet = new Map<string, { label: string; units: bigint }>();
     const unlockLatencies: number[] = [];
     const earnedByRole: Record<BidderRole, bigint> = {
       bidder_a: 0n,
@@ -319,28 +358,81 @@ export class AuctionEngine {
       for (const bid of lot.bids) {
         if (bid.status === "REFUSED") continue;
         totalFundedBids++;
-        const bidderKey = bid.sessionId ?? `${bid.bidderRole}:${bid.bidderLabel}`;
-        bidderBidCounts.set(bidderKey, (bidderBidCounts.get(bidderKey) ?? 0) + 1);
+        const bidUnits = BigInt(bid.amountUnits);
+        totalFundedVolumeUnits += bidUnits;
+
+        const isBot = Boolean(bid.isAutoRival) || bid.bidderLabel.includes("Auto-Rival");
+        if (isBot) {
+          botBidsCount++;
+        } else {
+          humanFundedBids++;
+          const humanKey =
+            bid.sessionId ??
+            (bid.bidderRole !== "external"
+              ? bid.bidderRole
+              : `external:${bid.bidderLabel}`);
+          let lotSet = humanLotsByBidder.get(humanKey);
+          if (!lotSet) {
+            lotSet = new Set<string>();
+            humanLotsByBidder.set(humanKey, lotSet);
+          }
+          lotSet.add(lot.id);
+
+          const walletKey =
+            bid.bidderRole !== "external"
+              ? bid.bidderRole
+              : `external:${bid.bidderLabel}`;
+          const cleanLabel = bid.bidderLabel.replace(/\s*·\s*Autopilot$/i, "");
+          const existingVol = volumeByWallet.get(walletKey);
+          volumeByWallet.set(walletKey, {
+            label: existingVol?.label ?? cleanLabel,
+            units: (existingVol?.units ?? 0n) + bidUnits,
+          });
+        }
+
         if (typeof bid.cancelLatencyMs === "number" && bid.cancelLatencyMs > 0) {
           unlockLatencies.push(bid.cancelLatencyMs);
         }
       }
 
       for (const reb of lot.rebates) {
+        const u = BigInt(reb.amountUnits);
+        rebatesAccruedUnits += u;
         if (reb.status === "PAID") {
-          const u = BigInt(reb.amountUnits);
+          rebatesPaidCount++;
           rebatesDistributedUnits += u;
           if (reb.bidderRole !== "external") {
             earnedByRole[reb.bidderRole] += u;
           }
+        } else {
+          rebatesPendingOrFailedCount++;
         }
       }
     }
 
     let repeatBidders = 0;
-    for (const count of bidderBidCounts.values()) {
-      if (count >= 2) repeatBidders++;
+    for (const lotSet of humanLotsByBidder.values()) {
+      if (lotSet.size >= 2) repeatBidders++;
     }
+    const uniqueBidders = humanLotsByBidder.size;
+    const returningParticipationPct =
+      uniqueBidders > 0
+        ? Math.round((repeatBidders / uniqueBidders) * 1000) / 10
+        : null;
+
+    let peakBidderVolumeUnits = 0n;
+    let peakBidderLabel: string | null = null;
+    for (const entry of volumeByWallet.values()) {
+      if (entry.units > peakBidderVolumeUnits) {
+        peakBidderVolumeUnits = entry.units;
+        peakBidderLabel = entry.label;
+      }
+    }
+    const startingSeatUnits = parseUsdToUnits(25, dec);
+    const liquidityReuseMultiplier =
+      peakBidderVolumeUnits > 0n
+        ? Math.round((Number(peakBidderVolumeUnits) / Number(startingSeatUnits)) * 100) / 100
+        : null;
 
     const sellerNetUnits =
       grossSalesUnits > rebatesDistributedUnits
@@ -353,21 +445,40 @@ export class AuctionEngine {
           ) / 10
         : null;
 
+    const { attempted, succeeded, failed } = this.settlementStats;
+    const settlementRatePct =
+      attempted > 0 ? Math.round((succeeded / attempted) * 1000) / 10 : null;
+
     return {
       lotsListed: lots.length,
       lotsSold,
       lotsLive,
-      uniqueBidders: bidderBidCounts.size,
+      uniqueBidders,
       repeatBidders,
+      returningParticipationPct,
       totalFundedBids,
+      humanFundedBids,
+      botBidsCount,
       grossSalesDisplay: formatUnits(grossSalesUnits, dec),
+      rebatesAccruedDisplay: formatUnits(rebatesAccruedUnits, dec),
       rebatesDistributedDisplay: formatUnits(rebatesDistributedUnits, dec),
+      rebatesPaidCount,
+      rebatesPendingOrFailedCount,
       sellerNetProceedsDisplay: formatUnits(sellerNetUnits, dec),
-      unpaidWinningBids: 0,
+      settlementAttempts: attempted,
+      settlementSucceeded: succeeded,
+      settlementFailed: failed,
+      unpaidWinningBids: failed,
+      settlementRatePct,
       ordersPaid,
       ordersDispatched,
       ordersCompleted,
       averageUnlockMs: avgUnlock,
+      totalFundedVolumeDisplay: formatUnits(totalFundedVolumeUnits, dec),
+      peakBidderVolumeDisplay: formatUnits(peakBidderVolumeUnits, dec),
+      peakBidderLabel,
+      startingSeatBalanceDisplay: formatUnits(startingSeatUnits, dec),
+      liquidityReuseMultiplier,
       earnedRebatesByRole: {
         bidder_a: formatUnits(earnedByRole.bidder_a, dec),
         bidder_b: formatUnits(earnedByRole.bidder_b, dec),
@@ -580,6 +691,8 @@ export class AuctionEngine {
           bidderRole: input.bidderRole,
           bidderLabel,
           sessionId: input.sessionId,
+          isAutoRival: input.isAutoRival,
+          isAutopilot: input.isAutopilot,
           amountUnits: amountUnits.toString(),
           amountDisplay,
           incrementUnits: "0",
@@ -668,6 +781,8 @@ export class AuctionEngine {
         bidderRole: input.bidderRole,
         bidderLabel,
         sessionId: input.sessionId,
+        isAutoRival: input.isAutoRival,
+        isAutopilot: input.isAutopilot,
         amountUnits: amountUnits.toString(),
         amountDisplay,
         incrementUnits: incrementUnits.toString(),
@@ -972,34 +1087,48 @@ export class AuctionEngine {
         return lot;
       }
 
+      this.settlementStats.attempted += 1;
       lot.status = "SETTLING";
       this.emit("lot_settling", { lotId });
 
-      const preimage = this.preimages.get(winnerBid.paymentHash);
-      if (!preimage) {
-        throw new Error(`Missing hold preimage for winning bid ${winnerBid.id}`);
-      }
-
-      const tSettle = performance.now();
-      await this.cluster.clients.seller.settleInvoice(
-        winnerBid.paymentHash,
-        preimage,
-        `HAMMER settle_invoice ($${winnerBid.amountDisplay} ${this.cluster.config.udtSymbol})`
-      );
-
-      if (winnerBid.bidderRole !== "external") {
-        const winnerClient = this.cluster.clients[winnerBid.bidderRole];
-        const { payment } = await winnerClient.waitPaymentTerminal(winnerBid.paymentHash);
-        if (payment.status !== "Success" || payment.payment_preimage !== preimage) {
-          throw new Error(
-            `Settlement verification failed: status=${payment.status} preimageMatch=${payment.payment_preimage === preimage}`
-          );
+      let preimage: string;
+      let settleLatencyMs: number;
+      try {
+        const storedPreimage = this.preimages.get(winnerBid.paymentHash);
+        if (!storedPreimage) {
+          throw new Error(`Missing hold preimage for winning bid ${winnerBid.id}`);
         }
+        preimage = storedPreimage;
+
+        const tSettle = performance.now();
+        await this.cluster.clients.seller.settleInvoice(
+          winnerBid.paymentHash,
+          preimage,
+          `HAMMER settle_invoice ($${winnerBid.amountDisplay} ${this.cluster.config.udtSymbol})`
+        );
+
+        if (winnerBid.bidderRole !== "external") {
+          const winnerClient = this.cluster.clients[winnerBid.bidderRole];
+          const { payment } = await winnerClient.waitPaymentTerminal(winnerBid.paymentHash);
+          if (payment.status !== "Success" || payment.payment_preimage !== preimage) {
+            throw new Error(
+              `Settlement verification failed: status=${payment.status} preimageMatch=${payment.payment_preimage === preimage}`
+            );
+          }
+        }
+        settleLatencyMs = Math.round((performance.now() - tSettle) * 100) / 100;
+        winnerBid.status = "WON_SETTLED";
+        winnerBid.settleLatencyMs = settleLatencyMs;
+        this.preimages.delete(winnerBid.paymentHash);
+      } catch (err) {
+        this.settlementStats.failed += 1;
+        lot.status = "LIVE";
+        this.emit("settlement_failed", {
+          lotId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
       }
-      const settleLatencyMs = Math.round((performance.now() - tSettle) * 100) / 100;
-      winnerBid.status = "WON_SETTLED";
-      winnerBid.settleLatencyMs = settleLatencyMs;
-      this.preimages.delete(winnerBid.paymentHash);
 
       // Stream accrued Outbid Rebates over Fiber UDT channels at hammer settlement
       let distributedRebatesUnits = 0n;
@@ -1070,19 +1199,32 @@ export class AuctionEngine {
         }
       }
 
+      // Deterministic one-time redemption code bound to preimage + lotId
+      const codeDigest = crypto
+        .createHash("sha256")
+        .update(`${preimage}:${lot.id}`)
+        .digest("hex")
+        .toUpperCase();
+      const redemptionCode = `OB-${codeDigest.slice(0, 4)}-${codeDigest.slice(4, 8)}`;
+
       const dec = this.cluster.config.udtDecimals;
       const winningUnits = BigInt(winnerBid.amountUnits);
       const sellerNetUnits = winningUnits - distributedRebatesUnits;
+      const settledAt = new Date().toISOString();
       const manifestPayload = JSON.stringify({
         lotId: lot.id,
         title: lot.title,
         seller: lot.sellerHandle,
         winner: winnerBid.bidderLabel,
+        winnerRole: winnerBid.bidderRole,
         winningAmountUnits: winningUnits.toString(),
         paymentHash: winnerBid.paymentHash,
+        redemptionCode,
+        settledAt,
       });
       const manifestSha256 =
         "0x" + crypto.createHash("sha256").update(manifestPayload).digest("hex");
+      const sellerSignatureHex = this.sellerSigner.signManifest(manifestPayload);
 
       const claimPass: ClaimPass = {
         lotId: lot.id,
@@ -1096,25 +1238,25 @@ export class AuctionEngine {
         paymentPreimage: preimage,
         manifestPayload,
         manifestSha256,
-        settledAt: new Date().toISOString(),
+        redemptionCode,
+        sellerHandle: lot.sellerHandle,
+        signatureAlgorithm: "ECDSA-P256-SHA256",
+        sellerKeyFingerprint: this.sellerSigner.keyFingerprint,
+        sellerPublicKeyJwk: this.sellerSigner.publicKeyJwk,
+        sellerSignatureHex,
+        settledAt,
         settleLatencyMs,
         totalRebatesDistributedDisplay: formatUnits(distributedRebatesUnits, dec),
         sellerNetProceedsDisplay: formatUnits(sellerNetUnits, dec),
-        offlineVerifyFormula: `SHA-256(${preimage.slice(0, 14)}...) === ${winnerBid.paymentHash.slice(0, 14)}...`,
+        offlineVerifyFormula: `SHA-256(${preimage.slice(0, 14)}...) === ${winnerBid.paymentHash.slice(0, 14)}... + ECDSA-P256(${this.sellerSigner.keyFingerprint})`,
       };
 
-      // Deterministic one-time redemption code bound to preimage + lotId
-      const codeDigest = crypto
-        .createHash("sha256")
-        .update(`${preimage}:${lot.id}`)
-        .digest("hex")
-        .toUpperCase();
-      const redemptionCode = `OB-${codeDigest.slice(0, 4)}-${codeDigest.slice(4, 8)}`;
       const redemptionQrPayload = JSON.stringify({
         app: "outbid-redeem",
         lotId: lot.id,
         code: redemptionCode,
         paymentHash: winnerBid.paymentHash.slice(0, 18),
+        sellerKey: this.sellerSigner.keyFingerprint,
       });
       const redemptionQrDataUrl = await QRCode.toDataURL(redemptionQrPayload, {
         margin: 1,
@@ -1133,7 +1275,7 @@ export class AuctionEngine {
               digitalAssetTitle:
                 lot.digitalAssetTitle ?? `${lot.title} — Verified Collector Pass`,
               digitalUnlockCode: `FIBER-${codeDigest.slice(8, 16)}`,
-              dispatchedAt: new Date().toISOString(),
+              dispatchedAt: settledAt,
               trackingOrPickupNote: "Instant digital delivery unlocked by settled Fiber preimage",
             }
           : {
@@ -1147,6 +1289,7 @@ export class AuctionEngine {
       lot.claimPass = claimPass;
       lot.fulfillment = fulfillment;
       lot.status = "SETTLED";
+      this.settlementStats.succeeded += 1;
       this.emit("lot_settled", { lotId, claimPass, fulfillment });
       return lot;
     });
@@ -1306,6 +1449,7 @@ export class AuctionEngine {
     for (const lot of this.getLots()) {
       await this.resetLot(lot.id, false);
     }
+    this.settlementStats = { attempted: 0, succeeded: 0, failed: 0 };
     if (rebalance) {
       const dec = this.cluster.config.udtDecimals;
       const target = parseUsdToUnits(25, dec);

@@ -205,6 +205,10 @@ export class RoomManager {
     return holder ? holder.nickname : fallbackLabel;
   }
 
+  getSessionIdForRole(role: BidderRole): string | undefined {
+    return this.findSeatHolder(role)?.sessionId;
+  }
+
   getActiveHumanSeatCount(nowMs = Date.now()): number {
     this.pruneStale(nowMs);
     let count = 0;

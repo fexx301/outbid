@@ -104,6 +104,7 @@ export class RivalAutoBidder {
         amountUsd: nextUsd,
         rail: "FIBER_RUSD",
         bidderLabel: `Auto-Rival (Seat ${seatNum})`,
+        isAutoRival: true,
       });
       return true;
     } catch (err) {

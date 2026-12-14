@@ -3,6 +3,12 @@ import path from "node:path";
 import type { AuctionLot, RefusalResult } from "../types.js";
 import { resolveIncentiveMode } from "../lots/catalog.js";
 
+export interface SettlementStats {
+  attempted: number;
+  succeeded: number;
+  failed: number;
+}
+
 export interface PersistedEngineState {
   version: 1;
   savedAt: string;
@@ -10,6 +16,7 @@ export interface PersistedEngineState {
   /** Server-only hold-invoice preimages for still-LOCKED bids (never serialized to client APIs). */
   preimages: Record<string, string>;
   lastRefusals: RefusalResult[];
+  settlementStats?: SettlementStats;
 }
 
 export function resolveStateFilePath(rootDir: string): string | null {
@@ -69,6 +76,24 @@ export function loadPersistedState(
         }))
       : [];
 
+    const settledCount = sanitizedLots.filter((l) => l.status === "SETTLED").length;
+    const rawStats = parsed.settlementStats;
+    const settlementStats: SettlementStats =
+      rawStats &&
+      typeof rawStats.attempted === "number" &&
+      typeof rawStats.succeeded === "number" &&
+      typeof rawStats.failed === "number"
+        ? {
+            attempted: Math.max(0, Math.floor(rawStats.attempted)),
+            succeeded: Math.max(0, Math.floor(rawStats.succeeded)),
+            failed: Math.max(0, Math.floor(rawStats.failed)),
+          }
+        : {
+            attempted: settledCount,
+            succeeded: settledCount,
+            failed: 0,
+          };
+
     return {
       version: 1,
       savedAt:
@@ -78,6 +103,7 @@ export function loadPersistedState(
       lots: sanitizedLots,
       preimages,
       lastRefusals,
+      settlementStats,
     };
   } catch (err) {
     console.warn(
