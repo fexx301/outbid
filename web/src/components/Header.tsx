@@ -1,5 +1,7 @@
 import {
   Broadcast,
+  DeviceMobile,
+  Flask,
   Gavel,
   Plus,
   QrCode,
@@ -7,6 +9,7 @@ import {
   Users,
 } from "@phosphor-icons/react";
 import type { AppSnapshot, BidderRole } from "../api";
+import type { ViewMode } from "./ConsumerOverlayView";
 
 export type ActivePersona = BidderRole | "external";
 
@@ -14,6 +17,8 @@ interface HeaderProps {
   network: AppSnapshot["network"];
   persona: ActivePersona;
   onPersonaChange: (p: ActivePersona) => void;
+  viewMode: ViewMode;
+  onViewModeChange: (v: ViewMode) => void;
   onOpenCreate: () => void;
   connected: boolean;
 }
@@ -22,6 +27,8 @@ export function Header({
   network,
   persona,
   onPersonaChange,
+  viewMode,
+  onViewModeChange,
   onOpenCreate,
   connected,
 }: HeaderProps) {
@@ -52,8 +59,43 @@ export function Header({
         <div className="flex items-center gap-2.5">
           <div
             role="tablist"
+            aria-label="Display mode"
+            className="inline-flex items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "lab"}
+              onClick={() => onViewModeChange("lab")}
+              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                viewMode === "lab"
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Flask size={14} weight="bold" />
+              Proof Lab
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode !== "lab"}
+              onClick={() => onViewModeChange("mobile")}
+              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                viewMode !== "lab"
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <DeviceMobile size={14} weight="bold" />
+              Mobile / OBS
+            </button>
+          </div>
+
+          <div
+            role="tablist"
             aria-label="Active bidder wallet"
-            className="hidden items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5 md:flex"
+            className="hidden items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5 lg:flex"
           >
             <button
               type="button"

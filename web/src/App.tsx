@@ -6,6 +6,10 @@ import { ChannelHUD } from "./components/ChannelHUD";
 import { AdversarialLab } from "./components/AdversarialLab";
 import { ClaimPassModal } from "./components/ClaimPassModal";
 import { CreateLotModal } from "./components/CreateLotModal";
+import {
+  ConsumerOverlayView,
+  type ViewMode,
+} from "./components/ConsumerOverlayView";
 
 export function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
@@ -16,7 +20,23 @@ export function App() {
     return q || "holo-dragon-96";
   });
   const [persona, setPersona] = useState<ActivePersona>("bidder_a");
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    const v = new URLSearchParams(window.location.search).get("view");
+    if (v === "mobile" || v === "overlay") return v;
+    return "lab";
+  });
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
+
+  const handleViewModeChange = (next: ViewMode) => {
+    setViewMode(next);
+    const url = new URL(window.location.href);
+    if (next === "lab") {
+      url.searchParams.delete("view");
+    } else {
+      url.searchParams.set("view", next);
+    }
+    window.history.replaceState({}, "", url.toString());
+  };
   const [showClaimModal, setShowClaimModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const autoOpenedLots = useRef(new Set<string>());
@@ -110,41 +130,89 @@ export function App() {
     );
   }
 
+  if (viewMode === "overlay") {
+    return (
+      <ConsumerOverlayView
+        mode="overlay"
+        lot={currentLot}
+        lots={snapshot.lots}
+        udtSymbol={snapshot.network.udtSymbol}
+        channels={snapshot.channels}
+        persona={persona}
+        clockOffsetMs={clockOffsetMs}
+        onSelectLot={(id) => {
+          setSelectedLotId(id);
+          const url = new URL(window.location.href);
+          url.searchParams.set("lot", id);
+          window.history.replaceState({}, "", url.toString());
+        }}
+        onSnapshot={applySnapshot}
+        onOpenClaimPass={() => setShowClaimModal(true)}
+        onChangeView={handleViewModeChange}
+      />
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] bg-[#0A0A0B] text-[#FAFAFA]">
       <Header
         network={snapshot.network}
         persona={persona}
         onPersonaChange={setPersona}
+        viewMode={viewMode}
+        onViewModeChange={handleViewModeChange}
         onOpenCreate={() => setShowCreateModal(true)}
         connected={connected}
       />
 
       <main className="mx-auto max-w-[1360px] space-y-12 px-4 py-6 sm:px-6">
-        <LotStage
-          lot={currentLot}
-          lots={snapshot.lots}
-          udtSymbol={snapshot.network.udtSymbol}
-          channels={snapshot.channels}
-          persona={persona}
-          clockOffsetMs={clockOffsetMs}
-          onSelectLot={(id) => {
-            setSelectedLotId(id);
-            const url = new URL(window.location.href);
-            url.searchParams.set("lot", id);
-            window.history.replaceState({}, "", url.toString());
-          }}
-          onSnapshot={applySnapshot}
-          onOpenClaimPass={() => setShowClaimModal(true)}
-        />
+        {viewMode === "mobile" ? (
+          <ConsumerOverlayView
+            mode="mobile"
+            lot={currentLot}
+            lots={snapshot.lots}
+            udtSymbol={snapshot.network.udtSymbol}
+            channels={snapshot.channels}
+            persona={persona}
+            clockOffsetMs={clockOffsetMs}
+            onSelectLot={(id) => {
+              setSelectedLotId(id);
+              const url = new URL(window.location.href);
+              url.searchParams.set("lot", id);
+              window.history.replaceState({}, "", url.toString());
+            }}
+            onSnapshot={applySnapshot}
+            onOpenClaimPass={() => setShowClaimModal(true)}
+            onChangeView={handleViewModeChange}
+          />
+        ) : (
+          <>
+            <LotStage
+              lot={currentLot}
+              lots={snapshot.lots}
+              udtSymbol={snapshot.network.udtSymbol}
+              channels={snapshot.channels}
+              persona={persona}
+              clockOffsetMs={clockOffsetMs}
+              onSelectLot={(id) => {
+                setSelectedLotId(id);
+                const url = new URL(window.location.href);
+                url.searchParams.set("lot", id);
+                window.history.replaceState({}, "", url.toString());
+              }}
+              onSnapshot={applySnapshot}
+              onOpenClaimPass={() => setShowClaimModal(true)}
+            />
 
-        <ChannelHUD channels={snapshot.channels} network={snapshot.network} />
+            <ChannelHUD channels={snapshot.channels} network={snapshot.network} />
 
-        <AdversarialLab
-          rpcLogs={snapshot.rpcLogs}
-          lastRefusals={snapshot.lastRefusals}
-          onSnapshot={applySnapshot}
-        />
+            <AdversarialLab
+              rpcLogs={snapshot.rpcLogs}
+              lastRefusals={snapshot.lastRefusals}
+              onSnapshot={applySnapshot}
+            />
+          </>
+        )}
 
         <footer className="flex flex-col gap-2 border-t border-white/[0.08] py-6 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between">
           <div>
