@@ -59,17 +59,19 @@ export class RivalAutoBidder {
     }
   }
 
-  async tryCounterBid(lotId: string): Promise<void> {
+  async tryCounterBid(lotId: string, opts: { force?: boolean } = {}): Promise<boolean> {
     try {
       const lot = this.engine.getLot(lotId);
-      if (!lot.rivalBotEnabled || lot.status !== "LIVE") return;
+      if (lot.status !== "LIVE") return false;
+      if (!opts.force && !lot.rivalBotEnabled) return false;
       const leader = lot.bids.find((b) => b.id === lot.currentLeaderBidId);
-      if (!leader || leader.bidderRole === "bidder_b") return;
+      if (leader && leader.bidderRole === "bidder_b") return false;
+      if (!opts.force && !leader) return false;
 
       const nextUnits = BigInt(lot.nextMinBidUnits);
       const snapshots = await this.cluster.getChannelSnapshots();
       const bSnap = snapshots.find((s) => s.role === "bidder_b");
-      if (!bSnap || BigInt(bSnap.spendableUnits) < nextUnits) return;
+      if (!bSnap || BigInt(bSnap.spendableUnits) < nextUnits) return false;
 
       const nextUsd = Number(formatUnits(nextUnits, this.cluster.config.udtDecimals));
       await this.engine.placeManagedBid({
@@ -79,8 +81,10 @@ export class RivalAutoBidder {
         rail: "FIBER_RUSD",
         bidderLabel: "Rival Bidder (Node B)",
       });
+      return true;
     } catch (err) {
       console.warn(`RivalAutoBidder skipped counter-bid on ${lotId}:`, err instanceof Error ? err.message : err);
+      return false;
     }
   }
 

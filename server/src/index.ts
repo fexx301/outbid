@@ -232,8 +232,8 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.post("/api/lots/:lotId/trigger-rival", async (req, res) => {
     try {
-      await rivalBot.tryCounterBid(req.params.lotId);
-      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine) });
+      const triggered = await rivalBot.tryCounterBid(req.params.lotId, { force: true });
+      res.json({ ok: true, triggered, snapshot: await buildSnapshot(cluster, engine) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }

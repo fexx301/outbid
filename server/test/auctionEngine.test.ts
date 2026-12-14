@@ -4,7 +4,10 @@ import {
   computeMinimumNextBid,
   computeOutbidRebate,
   computePopcornEndsAt,
+  type AuctionEngine,
 } from "../src/engine/auctionEngine.js";
+import { RivalAutoBidder } from "../src/engine/rivalBot.js";
+import type { FiberCluster } from "../src/fiber/channels.js";
 import {
   encodeCustomRecords,
   formatUnits,
@@ -94,5 +97,38 @@ describe("Outbid deterministic auction invariants", () => {
     assert.ok(rec["0x1"]?.startsWith("0x"));
     const decoded = JSON.parse(Buffer.from(rec["0x1"].slice(2), "hex").toString("utf8"));
     assert.equal(decoded.lotId, "holo-dragon-96");
+  });
+
+  it("allows manual Rival Bid Now (force: true) even when auto-rival is OFF", async () => {
+    const calls: Array<{ lotId: string; bidderRole: string; amountUsd: number }> = [];
+    const lot = {
+      id: "holo-dragon-96",
+      status: "LIVE",
+      rivalBotEnabled: false,
+      currentLeaderBidId: "bid-1",
+      nextMinBidUnits: parseUsdToUnits(14).toString(),
+      bids: [{ id: "bid-1", bidderRole: "bidder_a" }],
+    };
+    const stubEngine = {
+      getLot: () => lot,
+      placeManagedBid: async (arg: { lotId: string; bidderRole: string; amountUsd: number }) => {
+        calls.push(arg);
+      },
+    } as unknown as AuctionEngine;
+    const stubCluster = {
+      config: { udtDecimals: 8 },
+      getChannelSnapshots: async () => [
+        { role: "bidder_b", spendableUnits: parseUsdToUnits(25).toString() },
+      ],
+    } as unknown as FiberCluster;
+
+    const bot = new RivalAutoBidder(stubEngine, stubCluster);
+    assert.equal(await bot.tryCounterBid("holo-dragon-96"), false);
+    assert.equal(calls.length, 0);
+
+    assert.equal(await bot.tryCounterBid("holo-dragon-96", { force: true }), true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].bidderRole, "bidder_b");
+    assert.equal(calls[0].amountUsd, 14);
   });
 });
