@@ -1,6 +1,10 @@
 import type {
   AppSnapshot,
   BidderRole,
+  ClaimPass,
+  FulfillmentRecord,
+  FulfillmentType,
+  IncentiveMode,
   PaymentRail,
   RefusalCode,
   RefusalResult,
@@ -14,12 +18,28 @@ export type {
   ChannelSnapshot,
   ClaimPass,
   ExternalPendingBid,
+  FulfillmentRecord,
+  FulfillmentStatus,
+  FulfillmentType,
+  IncentiveMode,
   PaymentRail,
   RebateEntry,
   RefusalCode,
   RefusalResult,
+  RoomReaction,
+  RoomSeatInfo,
+  RoomSnapshot,
   RpcLogEntry,
+  ShowMetrics,
 } from "../../server/src/types";
+
+export interface JoinedSession {
+  sessionId: string;
+  nickname: string;
+  seat: BidderRole | "spectator";
+  joinedAtMs: number;
+  lastSeenMs: number;
+}
 
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -43,11 +63,82 @@ export function fetchState(): Promise<AppSnapshot> {
   return jsonReq<AppSnapshot>("/api/state");
 }
 
+export function joinRoom(opts: {
+  sessionId?: string;
+  nickname?: string;
+  preferredSeat?: BidderRole | "spectator";
+}) {
+  return jsonReq<{ ok: true; session: JoinedSession; snapshot: AppSnapshot }>(
+    "/api/room/join",
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export function switchRoomSeat(opts: {
+  sessionId: string;
+  seat: BidderRole | "spectator";
+  allowTakeover?: boolean;
+}) {
+  return jsonReq<{ ok: true; session: JoinedSession; snapshot: AppSnapshot }>(
+    "/api/room/seat",
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export function heartbeatRoom(sessionId: string) {
+  return jsonReq<{ ok: true; active: boolean; session: JoinedSession | null }>(
+    "/api/room/heartbeat",
+    {
+      method: "POST",
+      body: JSON.stringify({ sessionId }),
+    }
+  );
+}
+
+export function leaveRoom(sessionId: string) {
+  return jsonReq<{ ok: true }>("/api/room/leave", {
+    method: "POST",
+    body: JSON.stringify({ sessionId }),
+  });
+}
+
+export function sendRoomReaction(opts: { sessionId?: string; emoji: string }) {
+  return jsonReq<{ ok: true }>("/api/room/react", {
+    method: "POST",
+    body: JSON.stringify(opts),
+  });
+}
+
+export function setActiveRoomLot(lotId: string) {
+  return jsonReq<{ ok: true; snapshot: AppSnapshot }>("/api/room/active-lot", {
+    method: "POST",
+    body: JSON.stringify({ lotId }),
+  });
+}
+
+export function setAutoAdvance(enabled: boolean) {
+  return jsonReq<{ ok: true; autoAdvanceEnabled: boolean }>(
+    "/api/room/auto-advance",
+    {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }
+  );
+}
+
 export function placeBid(opts: {
   lotId: string;
-  bidderRole: BidderRole;
+  bidderRole?: BidderRole;
+  sessionId?: string;
+  bidderLabel?: string;
   amountUsd: number;
-  rail: PaymentRail;
+  rail?: PaymentRail;
 }) {
   return jsonReq<{
     ok: true;
@@ -59,8 +150,10 @@ export function placeBid(opts: {
     method: "POST",
     body: JSON.stringify({
       bidderRole: opts.bidderRole,
+      sessionId: opts.sessionId,
+      bidderLabel: opts.bidderLabel,
       amountUsd: opts.amountUsd,
-      rail: opts.rail,
+      rail: opts.rail ?? "FIBER_RUSD",
     }),
   });
 }
@@ -73,7 +166,8 @@ export function createExternalInvoice(opts: {
 }) {
   return jsonReq<{
     ok: true;
-    externalPendingBid: AppSnapshot["lots"][number]["externalPendingBid"];
+    pendingBid: AppSnapshot["lots"][number]["externalPendingBids"][number];
+    externalPendingBids: AppSnapshot["lots"][number]["externalPendingBids"];
   }>(`/api/lots/${encodeURIComponent(opts.lotId)}/external-invoice`, {
     method: "POST",
     body: JSON.stringify({
@@ -92,7 +186,7 @@ export function toggleRivalBot(lotId: string, enabled: boolean) {
 }
 
 export function triggerRivalNow(lotId: string) {
-  return jsonReq<{ ok: true; snapshot: AppSnapshot }>(
+  return jsonReq<{ ok: true; triggered: boolean; snapshot: AppSnapshot }>(
     `/api/lots/${encodeURIComponent(lotId)}/trigger-rival`,
     { method: "POST" }
   );
@@ -112,22 +206,98 @@ export function resetLot(lotId: string, rebalance: boolean) {
   );
 }
 
+export function resetShow(rebalance = true) {
+  return jsonReq<{ ok: true; snapshot: AppSnapshot }>("/api/show/reset", {
+    method: "POST",
+    body: JSON.stringify({ rebalance }),
+  });
+}
+
 export function createLot(input: {
   title: string;
   subtitle: string;
   category: string;
   sellerHandle: string;
   sellerLocation: string;
+  fulfillmentType: FulfillmentType;
+  digitalAssetTitle?: string;
   startPriceUsd: number;
   minIncrementUsd: number;
+  incentiveMode: IncentiveMode;
   rebateBps: number;
+  maxRebateBudgetUsd: number | null;
   durationSecs: number;
   imageUrl: string;
+  activateNow?: boolean;
 }) {
-  return jsonReq<{ lot: AppSnapshot["lots"][number] }>("/api/lots", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return jsonReq<{ lot: AppSnapshot["lots"][number]; snapshot: AppSnapshot }>(
+    "/api/lots",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function updateLotIncentives(
+  lotId: string,
+  opts: {
+    incentiveMode?: IncentiveMode;
+    rebateBps?: number;
+    maxRebateBudgetUsd?: number | null;
+  }
+) {
+  return jsonReq<{ ok: true; lot: AppSnapshot["lots"][number]; snapshot: AppSnapshot }>(
+    `/api/lots/${encodeURIComponent(lotId)}/incentives`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export function submitFulfillment(
+  lotId: string,
+  opts: {
+    deliveryMethod: "shipping" | "pickup";
+    recipientName: string;
+    contactOrAddress: string;
+  }
+) {
+  return jsonReq<{ ok: true; fulfillment: FulfillmentRecord; snapshot: AppSnapshot }>(
+    `/api/lots/${encodeURIComponent(lotId)}/fulfillment/submit`,
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export function dispatchFulfillment(lotId: string, trackingOrPickupNote?: string) {
+  return jsonReq<{ ok: true; fulfillment: FulfillmentRecord; snapshot: AppSnapshot }>(
+    `/api/lots/${encodeURIComponent(lotId)}/fulfillment/dispatch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ trackingOrPickupNote }),
+    }
+  );
+}
+
+export function redeemFulfillment(lotId: string, code: string) {
+  return jsonReq<{ ok: true; fulfillment: FulfillmentRecord; snapshot: AppSnapshot }>(
+    `/api/lots/${encodeURIComponent(lotId)}/fulfillment/redeem`,
+    {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }
+  );
+}
+
+export function confirmFulfillment(lotId: string) {
+  return jsonReq<{ ok: true; fulfillment: FulfillmentRecord; snapshot: AppSnapshot }>(
+    `/api/lots/${encodeURIComponent(lotId)}/fulfillment/confirm`,
+    { method: "POST" }
+  );
 }
 
 export function runRefusalTest(code: RefusalCode) {
@@ -137,23 +307,46 @@ export function runRefusalTest(code: RefusalCode) {
   );
 }
 
-export async function verifyPreimageInBrowser(
-  preimageHex: string,
-  expectedHashHex: string
-): Promise<{ valid: boolean; computedHex: string }> {
-  const clean = preimageHex.startsWith("0x") ? preimageHex.slice(2) : preimageHex;
-  const bytes = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
+async function sha256BytesHex(bytes: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const computedHex =
+  return (
     "0x" +
     Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
+      .join("")
+  );
+}
+
+export async function verifyClaimPassInBrowser(pass: ClaimPass): Promise<{
+  preimageValid: boolean;
+  manifestValid: boolean;
+  computedPreimageHash: string;
+  computedManifestHash: string;
+}> {
+  const clean = pass.paymentPreimage.startsWith("0x")
+    ? pass.paymentPreimage.slice(2)
+    : pass.paymentPreimage;
+  const preimageBytes = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < preimageBytes.length; i++) {
+    preimageBytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  const computedPreimageHash = await sha256BytesHex(preimageBytes);
+  const preimageValid =
+    computedPreimageHash.toLowerCase() === pass.paymentHash.toLowerCase();
+
+  let computedManifestHash = "";
+  let manifestValid = false;
+  if (pass.manifestPayload) {
+    const manifestBytes = new TextEncoder().encode(pass.manifestPayload);
+    computedManifestHash = await sha256BytesHex(manifestBytes);
+    manifestValid =
+      computedManifestHash.toLowerCase() === pass.manifestSha256.toLowerCase();
+  }
+
   return {
-    valid: computedHex.toLowerCase() === expectedHashHex.toLowerCase(),
-    computedHex,
+    preimageValid,
+    manifestValid,
+    computedPreimageHash,
+    computedManifestHash,
   };
 }

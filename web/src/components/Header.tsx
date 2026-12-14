@@ -1,159 +1,143 @@
 import {
-  Broadcast,
-  DeviceMobile,
   Flask,
-  Plus,
   QrCode,
-  User,
-  Users,
+  Radio,
+  Storefront,
+  UserCircle,
 } from "@phosphor-icons/react";
-import type { AppSnapshot, BidderRole } from "../api";
-import type { ViewMode } from "./ConsumerOverlayView";
+import type { JoinedSession, RoomSnapshot } from "../api";
 import { OutbidLogo } from "./OutbidLogo";
 
-export type ActivePersona = BidderRole | "external";
+export type AppView = "room" | "seller" | "inspector" | "overlay";
 
 interface HeaderProps {
-  network: AppSnapshot["network"];
-  persona: ActivePersona;
-  onPersonaChange: (p: ActivePersona) => void;
-  viewMode: ViewMode;
-  onViewModeChange: (v: ViewMode) => void;
-  onOpenCreate: () => void;
+  view: AppView;
+  onViewChange: (v: AppView) => void;
+  room: RoomSnapshot;
+  session: JoinedSession | null;
   connected: boolean;
+  onOpenProfile: () => void;
+  onOpenShare: () => void;
 }
 
 export function Header({
-  network,
-  persona,
-  onPersonaChange,
-  viewMode,
-  onViewModeChange,
-  onOpenCreate,
+  view,
+  onViewChange,
+  room,
+  session,
   connected,
+  onOpenProfile,
+  onOpenShare,
 }: HeaderProps) {
+  const seatBadge =
+    session && session.seat !== "spectator"
+      ? `Seat ${session.seat === "bidder_a" ? "1" : session.seat === "bidder_b" ? "2" : "3"}`
+      : session
+        ? "Spectator"
+        : null;
+
   return (
     <header className="sticky top-0 z-30 h-16 border-b border-white/[0.08] bg-[#0A0A0B]/95 backdrop-blur-md">
-      <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-full max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
-          <OutbidLogo size={36} className="shrink-0" />
-          <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => onViewChange("room")}
+            className="flex items-center gap-2.5 text-left"
+          >
+            <OutbidLogo size={36} className="shrink-0" />
             <span className="text-[17px] font-semibold tracking-tight text-white">
               Outbid
             </span>
-            <span className="hidden items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#121215] px-2.5 py-1 font-mono text-[11px] text-zinc-300 sm:inline-flex">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  connected ? "bg-emerald-400" : "bg-red-400"
-                }`}
-              />
-              <span>
-                Fiber {network.fnnVersion} · {network.network} · {network.udtSymbol}
-              </span>
-            </span>
-          </div>
+          </button>
+
+          <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#121215] px-2.5 py-1 text-[11px] font-medium text-zinc-300 md:inline-flex">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                connected ? "bg-emerald-400 animate-pulse" : "bg-red-400"
+              }`}
+            />
+            <span className="truncate max-w-[180px]">{room.title}</span>
+            <span className="text-zinc-500">·</span>
+            <span className="font-mono text-emerald-400">{room.onlineCount} here</span>
+          </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div
-            role="tablist"
-            aria-label="Display mode"
-            className="inline-flex items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5"
+        <div
+          role="tablist"
+          aria-label="Outbid views"
+          className="inline-flex items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "room"}
+            onClick={() => onViewChange("room")}
+            className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium sm:px-3 ${
+              view === "room"
+                ? "bg-white text-[#0A0A0B]"
+                : "text-zinc-400 hover:text-white"
+            }`}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "lab"}
-              onClick={() => onViewModeChange("lab")}
-              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                viewMode === "lab"
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              <Flask size={14} weight="bold" />
-              Proof Lab
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode !== "lab"}
-              onClick={() => onViewModeChange("mobile")}
-              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                viewMode !== "lab"
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              <DeviceMobile size={14} weight="bold" />
-              Mobile / OBS
-            </button>
-          </div>
+            <Radio size={14} weight="bold" />
+            Live Drop
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "seller"}
+            onClick={() => onViewChange("seller")}
+            className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium sm:px-3 ${
+              view === "seller"
+                ? "bg-white text-[#0A0A0B]"
+                : "text-zinc-400 hover:text-white"
+            }`}
+          >
+            <Storefront size={14} weight="bold" />
+            Seller Studio
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "inspector"}
+            onClick={() => onViewChange("inspector")}
+            className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium sm:px-3 ${
+              view === "inspector"
+                ? "bg-emerald-500/20 text-emerald-300"
+                : "text-zinc-400 hover:text-white"
+            }`}
+          >
+            <Flask size={14} weight="bold" />
+            <span className="hidden sm:inline">Fiber Inspector</span>
+            <span className="sm:hidden">Fiber</span>
+          </button>
+        </div>
 
-          <div
-            role="tablist"
-            aria-label="Active bidder wallet"
-            className="hidden items-center rounded-lg border border-white/[0.08] bg-[#121215] p-0.5 lg:flex"
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="btn-press inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#121215] px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-emerald-500/40 hover:text-white"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={persona === "bidder_a"}
-              onClick={() => onPersonaChange("bidder_a")}
-              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
-                persona === "bidder_a"
-                  ? "bg-white text-[#0A0A0B]"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              <User size={14} weight="bold" />
-              Judge (Node A)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={persona === "bidder_b"}
-              onClick={() => onPersonaChange("bidder_b")}
-              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
-                persona === "bidder_b"
-                  ? "bg-white text-[#0A0A0B]"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              <Users size={14} weight="bold" />
-              Rival (Node B)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={persona === "external"}
-              onClick={() => onPersonaChange("external")}
-              className={`btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
-                persona === "external"
-                  ? "bg-white text-[#0A0A0B]"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              <QrCode size={14} weight="bold" />
-              External QR
-            </button>
-          </div>
+            <UserCircle size={15} weight="bold" className="text-emerald-400" />
+            <span className="max-w-[90px] truncate">
+              {session ? session.nickname : "Join Drop"}
+            </span>
+            {seatBadge && (
+              <span className="hidden rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300 sm:inline">
+                {seatBadge}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
-            onClick={onOpenCreate}
-            className="btn-press inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.12] bg-[#16161A] px-3.5 py-2 text-xs font-medium text-white hover:border-white/25 hover:bg-[#1D1D22]"
+            onClick={onOpenShare}
+            className="btn-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#0A0A0B] hover:bg-emerald-400"
           >
-            <Plus size={14} weight="bold" />
-            New Drop
+            <QrCode size={14} weight="bold" />
+            <span className="hidden sm:inline">Invite QR</span>
           </button>
-
-          <span
-            title={connected ? "Live SSE connected" : "Reconnecting"}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#121215] text-emerald-400 md:hidden"
-          >
-            <Broadcast size={16} weight="bold" />
-          </span>
         </div>
       </div>
     </header>

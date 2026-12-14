@@ -22,28 +22,33 @@ interface AdversarialLabProps {
 
 const REFUSAL_SCENARIOS: Array<{
   code: RefusalCode;
+  kind: "live_fiber_rpc" | "local_arithmetic_guard";
   label: string;
   desc: string;
 }> = [
   {
     code: "UNFUNDED_HTLC_TIMEOUT",
-    label: "Unfunded Ghost Bid",
-    desc: "Attempts settle_invoice on an unpaid Hold Invoice. Proves fnn rejects (-32000 Invoice is still open) and Lock-Before-Cancel holds.",
+    kind: "live_fiber_rpc",
+    label: "Unfunded Bid Blocked",
+    desc: "Attempts settle_invoice on an unpaid Hold Invoice directly on fnn. Proves fnn rejects (-32000 Invoice is still open) and Lock-Before-Cancel holds.",
   },
   {
     code: "WRONG_PREIMAGE_SETTLE",
+    kind: "live_fiber_rpc",
     label: "Forged Preimage",
-    desc: "Locks real $1.00 RUSD from Node B, attempts settle_invoice with wrong 32-byte secret, proves Hash mismatch + clean cancel_invoice refund.",
+    desc: "Locks real $1.00 from Seat 2 on fnn, attempts settle_invoice with wrong 32-byte secret, proves Hash mismatch + clean cancel_invoice refund.",
   },
   {
     code: "CONCURRENT_BID_SUPERSEDED",
+    kind: "live_fiber_rpc",
     label: "Simultaneous Bid Race",
-    desc: "Fires parallel $1.50 Hold Invoices from Node A & Node B via Promise.all. Proves CAS cancels loser (InvoiceCancelled) with zero stuck TLCs.",
+    desc: "Fires parallel $1.50 Hold Invoices from Seat 1 & Seat 2 via Promise.all. Proves CAS cancels loser (InvoiceCancelled) with zero stuck TLCs.",
   },
   {
     code: "INCREMENT_BELOW_REBATE_FLOOR",
-    label: "Wash-Bid / Dust Floor",
-    desc: "Blocks sub-minimum increments before invoice minting and proves self-outbidding +$2.00 incurs a strict -$1.70 net loss.",
+    kind: "local_arithmetic_guard",
+    label: "Increment & Self-Outbid Floor",
+    desc: "Local pre-invoice arithmetic guard: rejects sub-minimum bids and verifies solo self-outbidding incurs a net loss (does not claim to eliminate multi-party collusion).",
   },
 ];
 
@@ -73,11 +78,12 @@ export function AdversarialLab({
       <div className="space-y-4 lg:col-span-6">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-white">
-            Live Adversarial Refusal Lab
+            Adversarial Refusal Suite
           </h2>
           <p className="text-sm text-zinc-400">
-            Click any attack below to run a real refusal directly against the live{" "}
-            <code className="font-mono text-xs text-zinc-300">fnn v0.10.1</code> nodes.
+            3 live on-wire{" "}
+            <code className="font-mono text-xs text-zinc-300">fnn v0.10.1</code>{" "}
+            RPC refusal probes + 1 local pre-invoice arithmetic guard.
           </p>
         </div>
 
@@ -85,6 +91,7 @@ export function AdversarialLab({
           {REFUSAL_SCENARIOS.map((sc) => {
             const latest = lastRefusals.find((r) => r.code === sc.code);
             const busy = runningCode === sc.code;
+            const isLiveRpc = sc.kind === "live_fiber_rpc";
             return (
               <div
                 key={sc.code}
@@ -92,9 +99,14 @@ export function AdversarialLab({
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
-                      <ShieldWarning size={15} weight="bold" className="text-emerald-400" />
-                      {sc.label}
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide ${
+                        isLiveRpc
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-zinc-800 text-zinc-300"
+                      }`}
+                    >
+                      {isLiveRpc ? "Live Fiber RPC" : "Local Guard"}
                     </span>
                     {latest && (
                       <span
@@ -113,7 +125,11 @@ export function AdversarialLab({
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+                  <div className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-white">
+                    <ShieldWarning size={15} weight="bold" className="text-emerald-400" />
+                    {sc.label}
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                     {sc.desc}
                   </p>
                 </div>
@@ -137,7 +153,11 @@ export function AdversarialLab({
                     className="btn-press inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#17171B] px-3 py-2 text-xs font-medium text-white hover:border-emerald-500/50 hover:bg-[#1C1C22] disabled:opacity-50"
                   >
                     <Lightning size={13} weight="bold" className="text-emerald-400" />
-                    {busy ? "Running on fnn..." : "Run Live Refusal"}
+                    {busy
+                      ? "Running..."
+                      : isLiveRpc
+                        ? "Run Live RPC Refusal"
+                        : "Run Local Guard Check"}
                   </button>
                 </div>
               </div>
@@ -165,17 +185,17 @@ export function AdversarialLab({
           </span>
         </div>
 
-        <div className="max-h-[420px] flex-1 divide-y divide-white/[0.05] overflow-y-auto font-mono text-[11px]">
+        <div className="max-h-[440px] flex-1 divide-y divide-white/[0.05] overflow-y-auto font-mono text-[11px]">
           {rpcLogs.length === 0 ? (
             <div className="p-6 text-center text-zinc-500">
-              Place a bid or trigger a refusal to inspect live `new_invoice`,
+              Place a bid or run an RPC probe to inspect live `new_invoice`,
               `send_payment`, `cancel_invoice`, and `settle_invoice` calls.
             </div>
           ) : (
             rpcLogs.map((log) => (
               <div key={log.id} className="px-4 py-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex min-w-0 items-center gap-2">
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                         log.ok
