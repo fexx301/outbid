@@ -9,8 +9,10 @@ import {
   computeOutbidRebate,
   computePopcornEndsAt,
 } from "../src/engine/auctionEngine.js";
+import { AutopilotManager } from "../src/engine/autopilot.js";
 import { RivalAutoBidder } from "../src/engine/rivalBot.js";
 import { RoomManager } from "../src/engine/roomSessions.js";
+import { SellerReceiptSigner } from "../src/crypto/sellerSigner.js";
 import {
   loadPersistedState,
   savePersistedStateAtomic,
@@ -530,13 +532,374 @@ describe("Outbid deterministic auction invariants", () => {
       assert.equal(metrics.lotsSold, 2);
       assert.equal(metrics.uniqueBidders, 1);
       assert.equal(metrics.repeatBidders, 1);
+      assert.equal(metrics.returningParticipationPct, 100);
       assert.equal(metrics.grossSalesDisplay, "22.00");
+      assert.equal(metrics.settlementAttempts, 2);
+      assert.equal(metrics.settlementSucceeded, 2);
+      assert.equal(metrics.settlementFailed, 0);
       assert.equal(metrics.unpaidWinningBids, 0);
+      assert.equal(metrics.settlementRatePct, 100);
       assert.equal(metrics.ordersPaid, 2);
       assert.equal(metrics.ordersDispatched, 2);
       assert.equal(metrics.ordersCompleted, 1);
+      // Verify ECDSA-P256 seller signature binds manifest & redemptionCode
+      assert.ok(settledPhys.claimPass?.sellerSignatureHex);
+      assert.ok(settledPhys.claimPass?.sellerPublicKeyJwk);
+      assert.equal(
+        SellerReceiptSigner.verifyWithJwk(
+          settledPhys.claimPass!.manifestPayload,
+          settledPhys.claimPass!.sellerSignatureHex!,
+          settledPhys.claimPass!.sellerPublicKeyJwk as Record<string, unknown>
+        ),
+        true
+      );
+      assert.ok(
+        settledPhys.claimPass!.manifestPayload.includes(
+          settledPhys.fulfillment!.redemptionCode
+        )
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("persists ECDSA-P256 seller signing key and rejects tampered receipts", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-signer-"));
+    const keyFile = path.join(tmpDir, "seller-signing-key.json");
+    try {
+      const signer1 = new SellerReceiptSigner(keyFile);
+      const signer2 = new SellerReceiptSigner(keyFile);
+      assert.equal(signer1.keyFingerprint, signer2.keyFingerprint);
+
+      const manifest = JSON.stringify({
+        lotId: "holo-dragon-96",
+        winner: "Ada",
+        winningAmountUnits: "1600000000",
+        redemptionCode: "OB-1234-ABCD",
+      });
+      const sig = signer1.signManifest(manifest);
+      assert.equal(sig.length, 130); // 0x + 64-byte IEEE-P1363 hex
+      assert.equal(signer2.verifyManifest(manifest, sig), true);
+
+      // Tampering with winner or amount must fail ECDSA verification
+      const tampered = manifest.replace("Ada", "Mallory");
+      assert.equal(signer2.verifyManifest(tampered, sig), false);
+      assert.equal(
+        SellerReceiptSigner.verifyWithJwk(
+          manifest,
+          "0x" + "00".repeat(64),
+          signer2.publicKeyJwk as Record<string, unknown>
+        ),
+        false
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("derives unpaidWinningBids from real settlement failures and counts repeatBidders strictly across distinct human lots", async () => {
+    const secret = generateHoldSecret();
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      clients: {
+        seller: {
+          settleInvoice: async () => {
+            throw new Error("Simulated Fiber settle_invoice failure");
+          },
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-metrics-"));
+    const sf = path.join(tmpDir, "state.json");
+    try {
+      const seed = new AuctionEngine(stubCluster, { stateFilePath: null });
+      const lot1 = seed.getLot("holo-dragon-96");
+      // Same human places 2 bids on Lot 1 (must NOT count as cross-lot repeat bidder!)
+      // Plus an Auto-Rival bot bid (must NOT count in human uniqueBidders!)
+      lot1.bids.push(
+        {
+          id: "h-2",
+          lotId: lot1.id,
+          bidderRole: "bidder_a",
+          bidderLabel: "Ada",
+          sessionId: "sess-ada",
+          amountUnits: parseUsdToUnits(14).toString(),
+          amountDisplay: "14.00",
+          incrementUnits: parseUsdToUnits(2).toString(),
+          incrementDisplay: "2.00",
+          rail: "FIBER_RUSD",
+          paymentHash: secret.paymentHash,
+          invoiceAddress: "fibt14",
+          status: "LOCKED",
+          lockLatencyMs: 22,
+          rebateAccruedUnits: "0",
+          rebateAccruedDisplay: "0.00",
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "bot-1",
+          lotId: lot1.id,
+          bidderRole: "bidder_b",
+          bidderLabel: "Auto-Rival (Seat 2)",
+          isAutoRival: true,
+          amountUnits: parseUsdToUnits(12).toString(),
+          amountDisplay: "12.00",
+          incrementUnits: parseUsdToUnits(2).toString(),
+          incrementDisplay: "2.00",
+          rail: "FIBER_RUSD",
+          paymentHash: "0x" + "aa".repeat(32),
+          invoiceAddress: "fibt12",
+          status: "OUTBID_RELEASED",
+          lockLatencyMs: 25,
+          cancelLatencyMs: 55,
+          rebateAccruedUnits: "0",
+          rebateAccruedDisplay: "0.00",
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "h-1",
+          lotId: lot1.id,
+          bidderRole: "bidder_a",
+          bidderLabel: "Ada",
+          sessionId: "sess-ada",
+          amountUnits: parseUsdToUnits(10).toString(),
+          amountDisplay: "10.00",
+          incrementUnits: "0",
+          incrementDisplay: "0.00",
+          rail: "FIBER_RUSD",
+          paymentHash: "0x" + "bb".repeat(32),
+          invoiceAddress: "fibt10",
+          status: "OUTBID_RELEASED",
+          lockLatencyMs: 20,
+          cancelLatencyMs: 60,
+          rebateAccruedUnits: "0",
+          rebateAccruedDisplay: "0.00",
+          createdAt: new Date().toISOString(),
+        }
+      );
+      lot1.currentLeaderBidId = "h-2";
+      lot1.currentPriceUnits = parseUsdToUnits(14).toString();
+      lot1.currentPriceDisplay = "14.00";
+
+      savePersistedStateAtomic(sf, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        lots: seed.getLots(),
+        preimages: { [secret.paymentHash]: secret.paymentPreimage },
+        lastRefusals: [],
+      });
+
+      const engine = new AuctionEngine(stubCluster, { stateFilePath: sf });
+      const before = engine.getShowMetrics();
+      assert.equal(before.uniqueBidders, 1, "Auto-Rival bot must be excluded from human uniqueBidders");
+      assert.equal(before.repeatBidders, 0, "2 bids on 1 lot must NOT count as cross-lot repeat bidder");
+      assert.equal(before.returningParticipationPct, 0);
+      assert.equal(before.humanFundedBids, 2);
+      assert.equal(before.botBidsCount, 1);
+      assert.equal(before.settlementAttempts, 0);
+      assert.equal(before.settlementRatePct, null);
+
+      await assert.rejects(() => engine.settleLot("holo-dragon-96"), /Simulated Fiber settle_invoice failure/);
+      assert.equal(engine.getLot("holo-dragon-96").status, "LIVE", "Lot recovers cleanly from failed settle");
+
+      const after = engine.getShowMetrics();
+      assert.equal(after.settlementAttempts, 1);
+      assert.equal(after.settlementSucceeded, 0);
+      assert.equal(after.settlementFailed, 1);
+      assert.equal(after.unpaidWinningBids, 1, "unpaidWinningBids must reflect real settlement failure");
+      assert.equal(after.settlementRatePct, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs Deterministic Cross-Lot Outbid Autopilot enforcing lotMaxBid, hardSpendCap, maxWins, and multi-lot liquidity reuse", async () => {
+    const dec = 8;
+    const balances: Record<string, bigint> = {
+      bidder_a: parseUsdToUnits(25, dec),
+      bidder_b: parseUsdToUnits(50, dec),
+    };
+    const lockedByHash = new Map<string, { role: string; amount: bigint }>();
+
+    const stubCluster = {
+      config: {
+        udtDecimals: dec,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b"],
+      hasBidder: (r: string) => r === "bidder_a" || r === "bidder_b",
+      getNodeLabel: (r: string) => (r === "bidder_a" ? "Seat 1" : "Seat 2"),
+      getChannelSnapshots: async () =>
+        (["bidder_a", "bidder_b"] as const).map((role) => {
+          let locked = 0n;
+          for (const entry of lockedByHash.values()) {
+            if (entry.role === role) locked += entry.amount;
+          }
+          const spendable = balances[role] - locked;
+          return {
+            role,
+            label: role,
+            spendableUnits: spendable.toString(),
+            spendableDisplay: formatUnits(spendable, dec),
+          };
+        }),
+      clients: {
+        seller: {
+          newHoldInvoice: async ({ amountUnits, paymentHash }: { amountUnits: bigint; paymentHash: string }) => {
+            lockedByHash.set(paymentHash, { role: "", amount: amountUnits });
+            return {
+              result: {
+                invoice_address: `inv:${paymentHash}`,
+                invoice: { data: { payment_hash: paymentHash } },
+              },
+              durationMs: 2,
+            };
+          },
+          waitInvoiceStatus: async () => ({ status: "Received" }),
+          cancelInvoice: async (paymentHash: string) => {
+            lockedByHash.delete(paymentHash);
+            return { result: {}, durationMs: 2 };
+          },
+          settleInvoice: async (paymentHash: string) => {
+            const entry = lockedByHash.get(paymentHash);
+            if (entry && entry.role) {
+              balances[entry.role] -= entry.amount;
+            }
+            lockedByHash.delete(paymentHash);
+            return { result: {}, durationMs: 4 };
+          },
+          sendPayment: async () => ({ result: { payment_hash: "0x" + "77".repeat(32) }, durationMs: 3 }),
+          waitPaymentTerminal: async (paymentHash: string) => ({
+            payment: { payment_hash: paymentHash, status: "Success", fee: "0x0" },
+            elapsedMs: 3,
+          }),
+        },
+        bidder_a: {
+          sendPayment: async ({ invoice }: { invoice: string }) => {
+            const hash = invoice.replace("inv:", "");
+            const cur = lockedByHash.get(hash);
+            if (cur) cur.role = "bidder_a";
+            return { result: { payment_hash: hash, status: "Inflight" }, durationMs: 3 };
+          },
+          newStandardInvoice: async () => ({
+            result: { invoice_address: "reb-a", invoice: { data: { payment_hash: "0x" + "88".repeat(32) } } },
+            durationMs: 2,
+          }),
+          waitPaymentTerminal: async (hash: string) => ({
+            payment: {
+              payment_hash: hash,
+              payment_preimage: preimageMapForTest.get(hash),
+              status: lockedByHash.has(hash) ? "Failed" : "Success",
+              failed_error: "InvoiceCancelled",
+              fee: "0x0",
+            },
+            elapsedMs: 3,
+          }),
+        },
+        bidder_b: {
+          sendPayment: async ({ invoice }: { invoice: string }) => {
+            const hash = invoice.replace("inv:", "");
+            const cur = lockedByHash.get(hash);
+            if (cur) cur.role = "bidder_b";
+            return { result: { payment_hash: hash, status: "Inflight" }, durationMs: 3 };
+          },
+          newStandardInvoice: async () => ({
+            result: { invoice_address: "reb-b", invoice: { data: { payment_hash: "0x" + "89".repeat(32) } } },
+            durationMs: 2,
+          }),
+          waitPaymentTerminal: async (hash: string) => ({
+            payment: {
+              payment_hash: hash,
+              payment_preimage: preimageMapForTest.get(hash),
+              status: lockedByHash.has(hash) ? "Failed" : "Success",
+              failed_error: "InvoiceCancelled",
+              fee: "0x0",
+            },
+            elapsedMs: 3,
+          }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    // Intercept settleInvoice preimage so waitPaymentTerminal returns matching preimage
+    const preimageMapForTest = new Map<string, string>();
+    const origSettle = stubCluster.clients.seller.settleInvoice;
+    stubCluster.clients.seller.settleInvoice = async (hash: string, preimage: string) => {
+      preimageMapForTest.set(hash, preimage);
+      return origSettle(hash, preimage);
+    };
+
+    const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+    const room = new RoomManager({
+      bidderRoles: ["bidder_a", "bidder_b"],
+      initialLotId: "holo-dragon-96",
+    });
+    room.join({ nickname: "Ada", preferredSeat: "bidder_a" });
+    room.join({ nickname: "Tobi", preferredSeat: "bidder_b" });
+
+    const autopilot = new AutopilotManager(engine, stubCluster, room, { delayMs: 5 });
+    const detach = autopilot.attach();
+
+    try {
+      // Configure Ada with $74 combined lot targets across all 4 lots under a strict $25 hard cap & maxWins=1
+      autopilot.savePlan({
+        role: "bidder_a",
+        nickname: "Ada",
+        enabled: true,
+        hardSpendCapUsd: 25,
+        maxWins: 1,
+        lotMaxBidsUsd: {
+          "holo-dragon-96": 14,    // Lot 1 (start $10, step $2) -> bids $10, $14 then stops
+          "walkman-wm94": 20,      // Lot 2 (start $14, step $2) -> bids $14 then stops
+          "detroit-canvas-98": 22, // Lot 3 (start $18, step $2) -> bids $18 then stops
+          "fiber-vip-pass-01": 18, // Lot 4 (start $6, step $1)  -> wins at $6!
+        },
+      });
+
+      // Lot 1: Ada opens $10, Tobi $12, Ada $14, Tobi $16 (> Ada's $14 max -> stops cleanly)
+      await autopilot.evaluateRoleForLot("bidder_a", "holo-dragon-96");
+      await engine.placeManagedBid({ lotId: "holo-dragon-96", bidderRole: "bidder_b", amountUsd: 12, bidderLabel: "Tobi" });
+      await autopilot.evaluateRoleForLot("bidder_a", "holo-dragon-96");
+      await engine.placeManagedBid({ lotId: "holo-dragon-96", bidderRole: "bidder_b", amountUsd: 16, bidderLabel: "Tobi" });
+      const overMax = await autopilot.evaluateRoleForLot("bidder_a", "holo-dragon-96");
+      assert.equal(overMax, false, "Autopilot must stop when next min exceeds lot max ($18 > $14)");
+
+      // Lot 2: Ada's $25 balance unlocked immediately -> bids $14, Tobi bids $22 (> Ada's $20 max)
+      await autopilot.evaluateRoleForLot("bidder_a", "walkman-wm94");
+      await engine.placeManagedBid({ lotId: "walkman-wm94", bidderRole: "bidder_b", amountUsd: 22, bidderLabel: "Tobi" });
+      assert.equal(await autopilot.evaluateRoleForLot("bidder_a", "walkman-wm94"), false);
+
+      // Lot 3: Ada reuses $25 again -> bids $18, Tobi bids $24 (> Ada's $22 max)
+      await autopilot.evaluateRoleForLot("bidder_a", "detroit-canvas-98");
+      await engine.placeManagedBid({ lotId: "detroit-canvas-98", bidderRole: "bidder_b", amountUsd: 24, bidderLabel: "Tobi" });
+      assert.equal(await autopilot.evaluateRoleForLot("bidder_a", "detroit-canvas-98"), false);
+
+      // Lot 4: Ada's $25 balance STILL intact -> bids $6 and wins Lot 4!
+      assert.equal(await autopilot.evaluateRoleForLot("bidder_a", "fiber-vip-pass-01"), true);
+      await engine.settleLot("fiber-vip-pass-01");
+
+      const plan = autopilot.getPlan("bidder_a")!;
+      assert.equal(plan.winsCount, 1);
+      assert.equal(plan.spentUsd, 6);
+      assert.equal(plan.enabled, false, "Autopilot auto-pauses cleanly after hitting maxWins=1");
+      assert.equal(plan.bidsPlacedCount, 5); // $10 + $14 + $8 + $12 + $6 = $50 funded from $25 wallet!
+
+      // Check Tobi ($74) + Ada ($50) = $124.00 total funded show volume across all 4 lots!
+      const metrics = engine.getShowMetrics();
+      assert.equal(metrics.totalFundedVolumeDisplay, "124.00");
+      assert.equal(metrics.peakBidderVolumeDisplay, "74.00");
+      assert.equal(metrics.liquidityReuseMultiplier, 2.96);
+      assert.equal(metrics.repeatBidders, 2); // Both Ada & Tobi participated across all lots!
+    } finally {
+      detach();
+      autopilot.dispose();
     }
   });
 });
