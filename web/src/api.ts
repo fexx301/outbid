@@ -1,5 +1,6 @@
 import type {
   AppSnapshot,
+  AutopilotPlan,
   BidderRole,
   ClaimPass,
   FulfillmentRecord,
@@ -13,6 +14,7 @@ import type {
 export type {
   AppSnapshot,
   AuctionLot,
+  AutopilotPlan,
   BidderRole,
   BidRecord,
   ChannelSnapshot,
@@ -307,6 +309,46 @@ export function runRefusalTest(code: RefusalCode) {
   );
 }
 
+export function saveAutopilotPlan(opts: {
+  sessionId?: string;
+  bidderRole?: BidderRole;
+  enabled: boolean;
+  hardSpendCapUsd: number;
+  maxWins: number;
+  lotMaxBidsUsd: Record<string, number>;
+}) {
+  return jsonReq<{ ok: true; plan: AutopilotPlan; snapshot: AppSnapshot }>(
+    "/api/autopilot/plan",
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+export function stopAutopilot(opts: {
+  sessionId?: string;
+  bidderRole?: BidderRole;
+}) {
+  return jsonReq<{ ok: true; plan: AutopilotPlan | null; snapshot: AppSnapshot }>(
+    "/api/autopilot/stop",
+    {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }
+  );
+}
+
+function hexToUint8Array(hex: string): Uint8Array<ArrayBuffer> {
+  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const buf = new ArrayBuffer(clean.length / 2);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
 async function sha256BytesHex(bytes: BufferSource): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return (
@@ -320,32 +362,58 @@ async function sha256BytesHex(bytes: BufferSource): Promise<string> {
 export async function verifyClaimPassInBrowser(pass: ClaimPass): Promise<{
   preimageValid: boolean;
   manifestValid: boolean;
+  hasSellerSignature: boolean;
+  sellerSignatureValid: boolean;
   computedPreimageHash: string;
   computedManifestHash: string;
 }> {
-  const clean = pass.paymentPreimage.startsWith("0x")
-    ? pass.paymentPreimage.slice(2)
-    : pass.paymentPreimage;
-  const preimageBytes = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < preimageBytes.length; i++) {
-    preimageBytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
+  const preimageBytes = hexToUint8Array(pass.paymentPreimage);
   const computedPreimageHash = await sha256BytesHex(preimageBytes);
   const preimageValid =
     computedPreimageHash.toLowerCase() === pass.paymentHash.toLowerCase();
 
   let computedManifestHash = "";
   let manifestValid = false;
+  let manifestBytes: Uint8Array<ArrayBuffer> | null = null;
   if (pass.manifestPayload) {
-    const manifestBytes = new TextEncoder().encode(pass.manifestPayload);
+    const encoded = new TextEncoder().encode(pass.manifestPayload);
+    manifestBytes = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+    manifestBytes.set(encoded);
     computedManifestHash = await sha256BytesHex(manifestBytes);
     manifestValid =
       computedManifestHash.toLowerCase() === pass.manifestSha256.toLowerCase();
   }
 
+  const hasSellerSignature = Boolean(
+    pass.sellerSignatureHex && pass.sellerPublicKeyJwk && manifestBytes
+  );
+  let sellerSignatureValid = false;
+  if (hasSellerSignature && pass.sellerSignatureHex && pass.sellerPublicKeyJwk && manifestBytes) {
+    try {
+      const sigBytes = hexToUint8Array(pass.sellerSignatureHex);
+      const pubKey = await crypto.subtle.importKey(
+        "jwk",
+        pass.sellerPublicKeyJwk as JsonWebKey,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"]
+      );
+      sellerSignatureValid = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        pubKey,
+        sigBytes,
+        manifestBytes
+      );
+    } catch {
+      sellerSignatureValid = false;
+    }
+  }
+
   return {
     preimageValid,
     manifestValid,
+    hasSellerSignature,
+    sellerSignatureValid,
     computedPreimageHash,
     computedManifestHash,
   };

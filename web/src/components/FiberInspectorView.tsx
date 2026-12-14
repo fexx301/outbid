@@ -154,9 +154,10 @@ export function FiberInspectorView({
                 (inspired by GBM Bid-to-Earn, adapted for fast reusable off-chain Fiber HTLCs).
               </div>
               <div>
-                <span className="font-semibold text-emerald-300">Scope of guarantees:</span>{" "}
+                <span className="font-semibold text-emerald-300">Scope of guarantees &amp; seller key:</span>{" "}
                 100% funded bids eliminate unpaid winning bids; observed testnet unlocks are ~70ms
-                (network-dependent); adversarial suite runs 3 live Fiber RPC probes + 1 local wash-bid floor guard.
+                (network-dependent); adversarial suite runs 3 live Fiber RPC probes + 1 local guard;
+                receipts are signed by <code className="font-mono text-zinc-200">{network.sellerKeyFingerprint}</code>.
               </div>
             </div>
           </div>

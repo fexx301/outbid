@@ -154,7 +154,7 @@ export function SellerStudioView({
       <div className="flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#121215] p-5 sm:flex-row sm:items-center">
         <div>
           <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-            Seller Studio · {room.hostHandle} · Room {room.code}
+            Seller Studio · {room.hostHandle} · Room {room.code} · {network.sellerKeyFingerprint}
           </div>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-white">
             {room.title}
@@ -184,7 +184,7 @@ export function SellerStudioView({
         </div>
       </div>
 
-      {/* Real Event-Derived Show Performance Dashboard */}
+      {/* Real Event-Derived Show Performance Dashboard (Zero Hardcoded Values) */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-white/[0.08] bg-[#121215] p-4">
           <div className="text-xs text-zinc-400">Seller Net Proceeds</div>
@@ -192,32 +192,35 @@ export function SellerStudioView({
             ${showMetrics.sellerNetProceedsDisplay}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-            Gross ${showMetrics.grossSalesDisplay} · Rebates ${showMetrics.rebatesDistributedDisplay}
+            Gross ${showMetrics.grossSalesDisplay} · {showMetrics.rebatesPaidCount} rebates paid (${showMetrics.rebatesDistributedDisplay})
           </div>
         </div>
 
         <div className="rounded-xl border border-white/[0.08] bg-[#121215] p-4">
-          <div className="text-xs text-zinc-400">Items Sold / Listed</div>
+          <div className="text-xs text-zinc-400">Settlement Rate</div>
           <div className="tabular mt-1 font-mono text-2xl font-bold text-white">
-            {showMetrics.lotsSold} / {showMetrics.lotsListed}
+            {showMetrics.settlementRatePct !== null
+              ? `${showMetrics.settlementRatePct}%`
+              : "—"}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-            {showMetrics.totalFundedBids} funded bids · {showMetrics.unpaidWinningBids} unpaid wins
+            {showMetrics.settlementSucceeded}/{showMetrics.settlementAttempts} settled · {showMetrics.unpaidWinningBids} failed
           </div>
         </div>
 
         <div className="rounded-xl border border-white/[0.08] bg-[#121215] p-4">
-          <div className="text-xs text-zinc-400">Unique / Repeat Bidders</div>
+          <div className="text-xs text-zinc-400">Human Bidders (Multi-Lot)</div>
           <div className="tabular mt-1 font-mono text-2xl font-bold text-white">
             {showMetrics.uniqueBidders}
             <span className="ml-1.5 text-sm font-medium text-emerald-400">
-              ({showMetrics.repeatBidders} repeat)
+              ({showMetrics.repeatBidders} across 2+ lots)
             </span>
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-            {showMetrics.averageUnlockMs !== null
-              ? `Avg outbid unlock: ${showMetrics.averageUnlockMs}ms`
-              : "No outbid unlocks yet"}
+            {showMetrics.returningParticipationPct !== null
+              ? `${showMetrics.returningParticipationPct}% return · `
+              : ""}
+            {showMetrics.humanFundedBids} human / {showMetrics.botBidsCount} rival bids
           </div>
         </div>
 
@@ -227,8 +230,40 @@ export function SellerStudioView({
             {showMetrics.ordersCompleted} / {showMetrics.ordersPaid}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-            {showMetrics.ordersDispatched} shipped or unlocked
+            {showMetrics.ordersDispatched} shipped or unlocked · {showMetrics.lotsSold}/{showMetrics.lotsListed} lots sold
           </div>
+        </div>
+      </div>
+
+      {/* Fiber Liquidity Reuse Banner (Experiment 3 live telemetry) */}
+      <div className="flex flex-col justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-950/12 px-4 py-3 sm:flex-row sm:items-center">
+        <div className="text-xs text-zinc-300">
+          <span className="font-semibold text-white">Fiber Liquidity Reuse:</span>{" "}
+          {showMetrics.liquidityReuseMultiplier !== null && showMetrics.peakBidderLabel ? (
+            <>
+              <span className="font-mono font-bold text-emerald-400">
+                ${showMetrics.startingSeatBalanceDisplay}
+              </span>{" "}
+              starting seat balance drove{" "}
+              <span className="font-mono font-bold text-white">
+                ${showMetrics.peakBidderVolumeDisplay}
+              </span>{" "}
+              in funded bids by <span className="text-white">{showMetrics.peakBidderLabel}</span> (
+              <span className="font-mono font-bold text-emerald-400">
+                {showMetrics.liquidityReuseMultiplier}×
+              </span>{" "}
+              capital velocity, no stacked holds).
+            </>
+          ) : (
+            "Run multi-lot bidding to measure live purchasing-power reuse across consecutive lots from a single $25 Fiber channel."
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-zinc-400">
+          <span>Show Volume: ${showMetrics.totalFundedVolumeDisplay}</span>
+          <span>·</span>
+          <span>
+            Avg Unlock: {showMetrics.averageUnlockMs !== null ? `${showMetrics.averageUnlockMs}ms` : "—"}
+          </span>
         </div>
       </div>
 
@@ -415,7 +450,9 @@ export function SellerStudioView({
                 Paid Orders &amp; Fulfillment ({settledLots.length})
               </span>
               <span className="font-mono text-[11px] text-zinc-500">
-                0 unpaid wins
+                {showMetrics.settlementAttempts === 0
+                  ? "No settlements yet"
+                  : `${showMetrics.unpaidWinningBids} unpaid (${showMetrics.settlementRatePct ?? 0}% settled)`}
               </span>
             </div>
 

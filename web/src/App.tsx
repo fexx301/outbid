@@ -15,6 +15,7 @@ import { ClaimPassModal } from "./components/ClaimPassModal";
 import { CreateLotModal } from "./components/CreateLotModal";
 import { ShareRoomModal } from "./components/ShareRoomModal";
 import { JoinSeatModal } from "./components/JoinSeatModal";
+import { AutopilotModal } from "./components/AutopilotModal";
 import { OutbidLogo } from "./components/OutbidLogo";
 
 const SESSION_STORAGE_KEY = "outbid_session_v2";
@@ -66,6 +67,7 @@ export function App() {
   const [showShareModal, setShowShareModal] = useState(false);
   const [showClaimModal, setShowClaimModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showAutopilotModal, setShowAutopilotModal] = useState(false);
 
   const handleViewChange = (next: AppView) => {
     setView(next);
@@ -249,7 +251,9 @@ export function App() {
             <div className="mt-0.5 font-mono text-xs text-zinc-300">
               {leader
                 ? `Leading: ${leader.bidderLabel} (${leader.lockLatencyMs}ms funded)`
-                : "Funded Fiber Hold-Invoice Auction · 0 unpaid wins"}
+                : snapshot.showMetrics.settlementAttempts > 0
+                  ? `Funded Fiber Hold-Invoice Auction · ${snapshot.showMetrics.settlementRatePct}% settled`
+                  : "Funded Fiber Hold-Invoice Auction · Every bid backed"}
             </div>
           </div>
           <div className="shrink-0 text-right font-mono">
@@ -295,6 +299,7 @@ export function App() {
             onOpenShare={() => setShowShareModal(true)}
             onOpenClaimPass={() => setShowClaimModal(true)}
             onOpenInspector={() => handleViewChange("inspector")}
+            onOpenAutopilot={() => setShowAutopilotModal(true)}
           />
         )}
 
@@ -368,6 +373,23 @@ export function App() {
             applySnapshot(snap);
           }}
           onClose={() => setShowCreateModal(false)}
+        />
+      )}
+
+      {showAutopilotModal && session && session.seat !== "spectator" && (
+        <AutopilotModal
+          lots={snapshot.lots}
+          session={session}
+          role={session.seat}
+          availableBalanceDisplay={
+            snapshot.channels.find((c) => c.role === session.seat)?.spendableDisplay ?? "25.00"
+          }
+          udtSymbol={snapshot.network.udtSymbol}
+          existingPlan={
+            snapshot.autopilotPlans.find((p) => p.role === session.seat) ?? null
+          }
+          onSnapshot={applySnapshot}
+          onClose={() => setShowAutopilotModal(false)}
         />
       )}
     </div>

@@ -9,8 +9,10 @@ import {
   DownloadSimple,
   Gavel,
   Gift,
+  Lightning,
   LockOpen,
   Package,
+  Pause,
   QrCode,
   Robot,
   ShareNetwork,
@@ -24,6 +26,7 @@ import {
   sendRoomReaction,
   setActiveRoomLot,
   setAutoAdvance,
+  stopAutopilot,
   strikeHammerNow,
   submitFulfillment,
   toggleRivalBot,
@@ -43,6 +46,7 @@ interface LiveRoomViewProps {
   onOpenShare: () => void;
   onOpenClaimPass: () => void;
   onOpenInspector: () => void;
+  onOpenAutopilot: () => void;
 }
 
 const REACTIONS = ["🔥", "⚡", "👀", "🎉", "💎"];
@@ -131,6 +135,7 @@ export function LiveRoomView({
   onOpenShare,
   onOpenClaimPass,
   onOpenInspector,
+  onOpenAutopilot,
 }: LiveRoomViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now() + clockOffsetMs);
   const [jumpExtra, setJumpExtra] = useState(0);
@@ -173,6 +178,9 @@ export function LiveRoomView({
   const seatedRole = session && session.seat !== "spectator" ? session.seat : null;
   const myChannel = seatedRole
     ? channels.find((c) => c.role === seatedRole) ?? null
+    : null;
+  const myAutopilotPlan = seatedRole
+    ? snapshot.autopilotPlans.find((p) => p.role === seatedRole) ?? null
     : null;
   const myCumulativeRebates = seatedRole
     ? showMetrics.earnedRebatesByRole[seatedRole] ?? "0.00"
@@ -361,7 +369,7 @@ export function LiveRoomView({
             lotTitle: lot.title,
             metricLabel: "SETTLED WINNING BID",
             metricValue: `$${lot.claimPass.winningAmountDisplay} ${network.udtSymbol}`,
-            subline: `${validBids.length} funded bids · ${lot.sellerHandle} · 0 unpaid winners`,
+            subline: `${validBids.length} funded bids · ${lot.sellerHandle} · ${showMetrics.settlementSucceeded}/${showMetrics.settlementAttempts} settled`,
             roomUrl: roomShareUrl.replace(/^https?:\/\//, ""),
           }
         : {
@@ -786,6 +794,66 @@ export function LiveRoomView({
                   </p>
                 )}
 
+                {/* Cross-Lot Outbid Autopilot Strip */}
+                {seatedRole && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 ${
+                      myAutopilotPlan?.enabled
+                        ? "border-emerald-500/45 bg-emerald-950/20"
+                        : "border-white/[0.08] bg-[#0A0A0B]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                          <Lightning
+                            size={13}
+                            weight="fill"
+                            className={
+                              myAutopilotPlan?.enabled ? "text-emerald-400" : "text-zinc-400"
+                            }
+                          />
+                          <span>
+                            {myAutopilotPlan?.enabled
+                              ? `Autopilot ON · $${myAutopilotPlan.spentDisplay}/$${myAutopilotPlan.hardSpendCapDisplay} spent`
+                              : "Outbid Autopilot (Cross-Lot Budget)"}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-400">
+                          {myAutopilotPlan?.enabled
+                            ? myAutopilotPlan.lastActionNote
+                            : "Set max bids across all 4 lots under one hard cap — auto-reuses unlocked funds."}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {myAutopilotPlan?.enabled && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await stopAutopilot({
+                                sessionId: session?.sessionId,
+                                bidderRole: seatedRole,
+                              });
+                              onSnapshot(res.snapshot);
+                            }}
+                            className="btn-press inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#121215] px-2 py-1 text-[11px] font-medium text-zinc-300 hover:text-white"
+                          >
+                            <Pause size={11} weight="bold" />
+                            Pause
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onOpenAutopilot}
+                          className="btn-press rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                        >
+                          {myAutopilotPlan?.enabled ? "Edit Plan" : "Configure"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Solo Reviewer Helper (discreet — only shown when < 2 human seats are active) */}
                 {activeHumans < 2 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
@@ -1091,8 +1159,13 @@ export function LiveRoomView({
                         <div className="flex min-w-0 items-center gap-2">
                           <span>{medal}</span>
                           <div className="min-w-0">
-                            <div className="truncate font-semibold text-white">
-                              {b.bidderLabel}
+                            <div className="flex items-center gap-1.5 truncate font-semibold text-white">
+                              <span className="truncate">{b.bidderLabel}</span>
+                              {b.isAutopilot && (
+                                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-emerald-300">
+                                  Auto
+                                </span>
+                              )}
                             </div>
                             <div className="font-mono text-[10px] text-zinc-400">
                               {b.status === "LOCKED"
