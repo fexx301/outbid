@@ -85,8 +85,11 @@ Encoded directly into [server/src/fiber/client.ts](server/src/fiber/client.ts) a
 ```bash
 npm install
 
-# 1. Deterministic unit & multiplayer/fulfillment tests
+# 1. Deterministic unit, Autopilot, ECDSA & reconciliation tests
 npm run test:unit
+
+# 2. Offline zero-dependency verification of the recorded 4-lot Pudge Testnet show evidence (18/18 checks)
+node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
 
 # 2. Live 4-node fnn v0.10.1 + ckb 0.210.0 devnet integration suite
 npm run test:live
