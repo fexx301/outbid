@@ -21,8 +21,8 @@ In the **proposed production architecture**, Outbid uses a **Hub-and-Spoke Brows
   Seller Outbid Node  (Multi-tenant managed or self-hosted fnn node)
 ```
 
-### Why 100+ concurrent viewers do NOT bottleneck Fiber channel capacity
-A common misconception is that 100 viewers bidding on 1 item requires 100 simultaneous locked HTLCs. Because Outbid enforces **Lock-Before-Cancel** inside a per-lot compare-and-swap (CAS) mutex:
+### Why the proposed architecture minimizes active channel holds
+A common misconception is that 100 viewers bidding on 1 item requires 100 simultaneous locked HTLCs. Because Outbid enforces **Lock-Before-Cancel** inside a per-lot compare-and-swap (CAS) mutex, the proposed architecture targets hundreds of concurrent viewers while minimizing active payment holds (production concurrency and routing capacity remain to be benchmarked):
 
 1. **Steady-state locked HTLCs per active lot = `1`** (the current highest bidder).
 2. During a competitive handoff, at most `2` HTLCs overlap for **~100–250 ms** (new bidder locks → server immediately calls `cancel_invoice` on the previous leader → previous HTLC settles back to spendable across both Buyer and LSP hops).

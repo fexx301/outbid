@@ -7,11 +7,10 @@
 **Turn any group chat into a live auction house where every accepted bid is funded, losing bidders immediately reuse their balance, and sellers get paid when the hammer falls.**
 
 <p>
-  <a href="https://outbid-fiber.fly.dev"><strong>Try Live Demo</strong></a> ·
-  <a href="https://outbid-fiber.fly.dev/drop/7K2P"><strong>Join Multiplayer Room</strong></a> ·
-  <a href="https://outbid-fiber.fly.dev/api/evidence/export"><strong>Export Live Evidence</strong></a> ·
-  <a href="docs/evidence-4lot-pudge-testnet.json"><strong>Verify Archived Run</strong></a> ·
-  <a href="docs/ECONOMICS.md"><strong>Economics &amp; Scaling</strong></a>
+  <a href="https://outbid-fiber.fly.dev"><strong>Try Live Auction</strong></a> ·
+  <a href="https://outbid-fiber.fly.dev/drop/7K2P"><strong>Join Multiplayer</strong></a> ·
+  <a href="docs/evidence-4lot-pudge-testnet.json"><strong>Verify Evidence</strong></a> ·
+  <a href="docs/ECONOMICS.md"><strong>Economics</strong></a>
 </p>
 
 <img src="docs/media/outbid-live-demo.gif" alt="Outbid live multiplayer bidding, ~65ms outbid unlock, and ECDSA-signed settlement on CKB Pudge Testnet" width="100%" />
@@ -183,7 +182,7 @@ node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
 
 See **[docs/ECONOMICS.md](docs/ECONOMICS.md)** for the full proposed business model, unit cost breakdown, and scaling blueprint:
 
-- **Proposed production architecture for 100+ viewers:** Buyers do **not** run VPS nodes. In production, buyers run browser/mobile light nodes (`@nervosnetwork/fiber-js` WASM + JoyID passkeys) connected to a shared Fiber LSP hub (`Buyer ↔ LSP ↔ Seller`). Because Lock-Before-Cancel holds only **1 active HTLC per live lot** at steady state (briefly `2` during a handoff), a single seller node scales cleanly to hundreds of viewers.
+- **Proposed production architecture for 100+ viewers:** Buyers do **not** run VPS nodes. In the proposed architecture, buyers run browser/mobile light nodes (`@nervosnetwork/fiber-js` WASM + JoyID passkeys) connected to a shared Fiber LSP hub (`Buyer ↔ LSP ↔ Seller`). The proposed architecture targets hundreds of concurrent viewers while minimizing active payment holds. Production concurrency and routing capacity remain to be benchmarked.
 - **Proposed pricing vs. incumbents:** Proposed `$19/mo Pro Studio + 1.5% settled volume` (or `2.0%` pay-as-you-go) vs. Whatnot's ~`11.5%` combined commission and card fees (`~8% + 2.9% + $0.30`).
 - **Seller-controlled rebate math:** Sellers default to **Classic (`0%`)** or opt into **Boost (`5%`)** / **Supercharge (`15%`)** with an optional dollar **Max Rebate Budget Cap** — at `5%`, a single extra `$2` bid on a `$30` item leaves the seller ahead on net proceeds.
 - **Initial wedge:** Independent TCG, vinyl, vintage streetwear, and digital-collectible sellers already running recurring weekly drops inside Telegram and Discord communities with crypto-compatible buyers.
@@ -227,15 +226,21 @@ npm run build
 
 ### Live 4-Node Local Devnet (Requires `ckb` + `fnn` Binaries)
 
-To run the full local Fiber cluster (`npm run fiber:up` and `npm run test:live`), install **[CKB `v0.210.0+`](https://github.com/nervosnetwork/ckb/releases)** (`ckb` in `PATH`) and **[Fiber Network Node `v0.10.1`](https://github.com/nervosnetwork/fiber/releases)** (`fnn` in `PATH`), then:
+To run the local Fiber cluster, install **[CKB `v0.210.0+`](https://github.com/nervosnetwork/ckb/releases)** (`ckb` in `PATH`) and **[Fiber Network Node `v0.10.1`](https://github.com/nervosnetwork/fiber/releases)** (`fnn` in `PATH`). **Use either Workflow A or Workflow B separately** — do not run `npm run test:live` while `npm run fiber:up` is active, because `test:live` stops, recreates, and tears down its own local devnet.
 
+#### Workflow A — Run the Interactive Local App (2 terminals)
 ```bash
 # Terminal 1 — boot local ckb devnet + 4 dual-funded fnn UDT nodes
 npm run fiber:up
 
-# Terminal 2 — run live RPC integration tests or start the web app at http://127.0.0.1:3000
+# Terminal 2 — build and start the web app at http://127.0.0.1:3000
+npm run build && npm start
+```
+
+#### Workflow B — Run the Self-Contained Live RPC Integration Suite (standalone)
+```bash
+# Stop any running fiber:up session first; this script creates and tears down its own devnet
 npm run test:live
-npm start
 ```
 
 ---
