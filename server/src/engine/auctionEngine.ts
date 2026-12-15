@@ -130,6 +130,8 @@ export interface AuctionEngineOptions {
 }
 
 const MAX_CONCURRENT_EXTERNAL_INVOICES_PER_LOT = 8;
+/** Wait before the clock retries a failed settle (it ticks every 250 ms). */
+export const SETTLE_RETRY_MS = 5_000;
 
 export class AuctionEngine {
   private readonly cluster: FiberCluster;
@@ -181,6 +183,8 @@ export class AuctionEngine {
     const saved = loadPersistedState(this.stateFilePath);
     if (!saved) return;
     for (const lot of saved.lots) {
+      // A crash mid-hammer leaves SETTLING; reopen it so the clock retries, and the Paid check finishes it without paying twice.
+      if (lot.status === "SETTLING") lot.status = "LIVE";
       this.lots.set(lot.id, lot);
     }
     for (const [hash, preimage] of Object.entries(saved.preimages)) {
@@ -591,7 +595,7 @@ export class AuctionEngine {
       settlementAttempts: attempted,
       settlementSucceeded: succeeded,
       settlementFailed: failed,
-      unpaidWinningBids: failed,
+      unpaidWinningBids: lots.filter((l) => l.status !== "SETTLED" && l.settleError).length,
       settlementRatePct,
       ordersPaid,
       ordersDispatched,
@@ -1389,47 +1393,72 @@ export class AuctionEngine {
       lot.status = "SETTLING";
       this.emit("lot_settling", { lotId });
 
-      let preimage: string;
-      let settleLatencyMs: number;
+      const seller = this.cluster.clients.seller;
+      const preimage = this.preimages.get(winnerBid.paymentHash);
+      const failSettle = (err: unknown): never => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.settlementStats.failed += 1;
+        lot.status = "LIVE";
+        lot.settleError = message;
+        this.emit("settlement_failed", { lotId, error: message });
+        throw err;
+      };
+
+      if (!preimage) {
+        // Unrecoverable: without the preimage the hold can never be claimed, so release the winner's funds
+        // and reopen the lot for fresh bids instead of retrying forever.
+        await seller.cancelInvoice(winnerBid.paymentHash, "PREIMAGE_LOST").catch(() => {});
+        winnerBid.status = "REFUSED";
+        winnerBid.failedError = "PREIMAGE_LOST";
+        lot.currentLeaderBidId = null;
+        lot.endsAt = null;
+        return failSettle(new Error(`Missing hold preimage for winning bid ${winnerBid.id}; hold released`));
+      }
+
+      const tSettle = performance.now();
       try {
-        const storedPreimage = this.preimages.get(winnerBid.paymentHash);
-        if (!storedPreimage) {
-          throw new Error(`Missing hold preimage for winning bid ${winnerBid.id}`);
+        // Idempotent: an earlier attempt may have settled this invoice and then failed afterwards.
+        const before = await seller.getInvoice(winnerBid.paymentHash, true).catch(() => null);
+        if (before?.status !== "Paid") {
+          try {
+            await seller.settleInvoice(
+              winnerBid.paymentHash,
+              preimage,
+              `HAMMER settle_invoice ($${winnerBid.amountDisplay} ${this.cluster.config.udtSymbol})`
+            );
+          } catch (err) {
+            const after = await seller.getInvoice(winnerBid.paymentHash, true).catch(() => null);
+            if (after?.status !== "Paid") throw err;
+          }
         }
-        preimage = storedPreimage;
+      } catch (err) {
+        lot.endsAt = Date.now() + SETTLE_RETRY_MS;
+        return failSettle(err);
+      }
 
-        const tSettle = performance.now();
-        await this.cluster.clients.seller.settleInvoice(
-          winnerBid.paymentHash,
-          preimage,
-          `HAMMER settle_invoice ($${winnerBid.amountDisplay} ${this.cluster.config.udtSymbol})`
-        );
-
-        if (winnerBid.bidderRole !== "external") {
-          const winnerClient = this.cluster.clients[winnerBid.bidderRole];
-          const { payment } = await winnerClient.waitPaymentTerminal(winnerBid.paymentHash);
+      // The seller holds the money from here: a slow winner-side confirmation is a warning, never a reason to reopen the lot.
+      if (winnerBid.bidderRole !== "external") {
+        try {
+          const { payment } = await this.cluster.clients[winnerBid.bidderRole].waitPaymentTerminal(
+            winnerBid.paymentHash
+          );
           if (payment.status !== "Success" || payment.payment_preimage !== preimage) {
-            throw new Error(
-              `Settlement verification failed: status=${payment.status} preimageMatch=${payment.payment_preimage === preimage}`
+            console.warn(
+              `Settled ${lotId} but winner node reports status=${payment.status} preimageMatch=${payment.payment_preimage === preimage}`
             );
           }
           if (typeof this.cluster.waitForChannelTlcFlush === "function") {
             await this.cluster.waitForChannelTlcFlush(winnerBid.bidderRole);
           }
+        } catch (err) {
+          console.warn(`Settled ${lotId}; winner-side confirmation pending:`, err instanceof Error ? err.message : err);
         }
-        settleLatencyMs = Math.round((performance.now() - tSettle) * 100) / 100;
-        winnerBid.status = "WON_SETTLED";
-        winnerBid.settleLatencyMs = settleLatencyMs;
-        this.preimages.delete(winnerBid.paymentHash);
-      } catch (err) {
-        this.settlementStats.failed += 1;
-        lot.status = "LIVE";
-        this.emit("settlement_failed", {
-          lotId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
       }
+      const settleLatencyMs = Math.round((performance.now() - tSettle) * 100) / 100;
+      winnerBid.status = "WON_SETTLED";
+      winnerBid.settleLatencyMs = settleLatencyMs;
+      lot.settleError = undefined;
+      this.preimages.delete(winnerBid.paymentHash);
 
       // Stream accrued Outbid Rebates over Fiber UDT channels at hammer settlement
       let distributedRebatesUnits = 0n;

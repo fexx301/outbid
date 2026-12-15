@@ -9,6 +9,7 @@ import {
   computeMinimumNextBid,
   computeOutbidRebate,
   computePopcornEndsAt,
+  SETTLE_RETRY_MS,
 } from "../src/engine/auctionEngine.js";
 import { AutopilotManager } from "../src/engine/autopilot.js";
 import { RivalAutoBidder } from "../src/engine/rivalBot.js";
@@ -240,6 +241,7 @@ describe("Outbid deterministic auction invariants", () => {
       },
       clients: {
         seller: {
+          getInvoice: async () => ({ status: "Received" }),
           settleInvoice: async () => ({ result: {}, durationMs: 5 }),
           sendKeysendPayment: async (opts: { targetPubkey: string; amountUnits: bigint }) => {
             keysendCalls.push({ targetPubkey: opts.targetPubkey, amountUnits: opts.amountUnits });
@@ -338,6 +340,7 @@ describe("Outbid deterministic auction invariants", () => {
       },
       clients: {
         seller: {
+          getInvoice: async () => ({ status: "Received" }),
           settleInvoice: async () => ({ result: {}, durationMs: 5 }),
           parseInvoice: async (inv: string) => ({
             amount: "0x" + (inv === exactInvoice ? parseUsdToUnits(0.3) : parseUsdToUnits(15)).toString(16),
@@ -411,6 +414,141 @@ describe("Outbid deterministic auction invariants", () => {
     assert.equal(settled.rebates.find((r) => r.id === "greedy")?.status, "FAILED");
     assert.match(settled.rebates.find((r) => r.id === "greedy")?.error ?? "", /does not match/);
     assert.equal(settled.rebates.find((r) => r.id === "exact")?.status, "PAID");
+  });
+
+  it("settles idempotently: never reopens a paid lot, backs off real failures, and releases a lost preimage", async () => {
+    const mk = (seller: Record<string, unknown>, winnerWait: () => Promise<unknown>) => {
+      const secret = generateHoldSecret();
+      const stubCluster = {
+        config: {
+          udtDecimals: 8,
+          udtSymbol: "RUSD",
+          udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+        },
+        clients: { seller, bidder_a: { waitPaymentTerminal: winnerWait } },
+      } as unknown as FiberCluster;
+      const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+      const lot = engine.getLot("holo-dragon-96");
+      lot.bids.push({
+        id: "win",
+        lotId: lot.id,
+        bidderRole: "bidder_a",
+        bidderLabel: "Ada",
+        amountUnits: parseUsdToUnits(14).toString(),
+        amountDisplay: "14.00",
+        incrementUnits: "0",
+        incrementDisplay: "0.00",
+        rail: "FIBER_RUSD",
+        paymentHash: secret.paymentHash,
+        invoiceAddress: "fibt14...",
+        status: "LOCKED",
+        lockLatencyMs: 30,
+        rebateAccruedUnits: "0",
+        rebateAccruedDisplay: "0.00",
+        createdAt: new Date().toISOString(),
+      });
+      lot.currentLeaderBidId = "win";
+      (engine as unknown as { preimages: Map<string, string> }).preimages.set(
+        secret.paymentHash,
+        secret.paymentPreimage
+      );
+      return { engine, lot, secret };
+    };
+
+    // 1. settle_invoice succeeds but the winner node never confirms: still SETTLED, not reopened
+    let status = "Received";
+    const a = mk(
+      {
+        getInvoice: async () => ({ status }),
+        settleInvoice: async () => {
+          status = "Paid";
+          return { result: {}, durationMs: 5 };
+        },
+      },
+      async () => {
+        throw new Error("timed out waiting for terminal status");
+      }
+    );
+    assert.equal((await a.engine.settleLot(a.lot.id)).status, "SETTLED");
+    assert.ok(a.lot.claimPass?.redemptionCode);
+
+    // 2. An earlier attempt already settled it: no second settle_invoice, receipt still issued
+    let settleCalls = 0;
+    const b = mk(
+      {
+        getInvoice: async () => ({ status: "Paid" }),
+        settleInvoice: async () => {
+          settleCalls++;
+          throw new Error("invoice can not be settled, current status: Paid");
+        },
+      },
+      async () => ({ payment: { status: "Success", fee: "0x0" }, elapsedMs: 1 })
+    );
+    assert.equal((await b.engine.settleLot(b.lot.id)).status, "SETTLED");
+    assert.equal(settleCalls, 0);
+
+    // 3. A real failure (money never moved): lot stays LIVE, retry waits SETTLE_RETRY_MS, then recovers
+    let failNext = true;
+    let paid = false;
+    const c = mk(
+      {
+        getInvoice: async () => ({ status: paid ? "Paid" : "Received" }),
+        settleInvoice: async () => {
+          if (failNext) throw new Error("node unreachable");
+          paid = true;
+          return { result: {}, durationMs: 5 };
+        },
+      },
+      async () => ({ payment: { status: "Success", fee: "0x0" }, elapsedMs: 1 })
+    );
+    const t0 = Date.now();
+    await assert.rejects(() => c.engine.settleLot(c.lot.id), /node unreachable/);
+    assert.equal(c.lot.status, "LIVE");
+    assert.ok((c.lot.endsAt ?? 0) >= t0 + SETTLE_RETRY_MS, "retry must back off, not fire every clock tick");
+    assert.equal(c.engine.getShowMetrics().unpaidWinningBids, 1);
+    failNext = false;
+    assert.equal((await c.engine.settleLot(c.lot.id)).status, "SETTLED");
+    assert.equal(c.lot.settleError, undefined);
+    assert.equal(c.engine.getShowMetrics().unpaidWinningBids, 0);
+
+    // 4. Lost preimage: release the winner's hold and reopen the lot instead of looping forever
+    const cancelled: string[] = [];
+    const d = mk(
+      {
+        getInvoice: async () => ({ status: "Received" }),
+        settleInvoice: async () => ({ result: {}, durationMs: 5 }),
+        cancelInvoice: async (hash: string) => {
+          cancelled.push(hash);
+          return { result: {}, durationMs: 1 };
+        },
+      },
+      async () => ({ payment: { status: "Failed", fee: "0x0" }, elapsedMs: 1 })
+    );
+    (d.engine as unknown as { preimages: Map<string, string> }).preimages.clear();
+    await assert.rejects(() => d.engine.settleLot(d.lot.id), /Missing hold preimage/);
+    assert.deepEqual(cancelled, [d.secret.paymentHash]);
+    assert.equal(d.lot.currentLeaderBidId, null);
+    assert.equal(d.lot.endsAt, null);
+    assert.equal(d.lot.bids[0].status, "REFUSED");
+
+    // 5. A crash mid-hammer persisted SETTLING: restart reopens it for the clock to finish
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-settling-"));
+    try {
+      const sf = path.join(tmpDir, "state.json");
+      savePersistedStateAtomic(sf, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        lots: [{ ...c.lot, status: "SETTLING", claimPass: null, fulfillment: null }],
+        preimages: {},
+        lastRefusals: [],
+      });
+      const reloaded = new AuctionEngine({ config: { udtDecimals: 8 } } as unknown as FiberCluster, {
+        stateFilePath: sf,
+      });
+      assert.equal(reloaded.getLot("holo-dragon-96").status, "LIVE");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("allocates 3 independent multiplayer bidder seats, routes 4th visitor to spectator, and protects leading seats from stale pruning", () => {
@@ -600,6 +738,7 @@ describe("Outbid deterministic auction invariants", () => {
       bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
       clients: {
         seller: {
+          getInvoice: async () => ({ status: "Received" }),
           settleInvoice: async () => ({ result: {}, durationMs: 6 }),
         },
         bidder_a: {
@@ -815,6 +954,7 @@ describe("Outbid deterministic auction invariants", () => {
       bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
       clients: {
         seller: {
+          getInvoice: async () => ({ status: "Received" }),
           settleInvoice: async () => {
             throw new Error("Simulated Fiber settle_invoice failure");
           },
@@ -981,6 +1121,7 @@ describe("Outbid deterministic auction invariants", () => {
             lockedByHash.delete(paymentHash);
             return { result: {}, durationMs: 2 };
           },
+          getInvoice: async () => ({ status: "Received" }),
           settleInvoice: async (paymentHash: string) => {
             const entry = lockedByHash.get(paymentHash);
             if (entry && entry.role) {

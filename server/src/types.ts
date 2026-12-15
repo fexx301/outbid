@@ -237,6 +237,8 @@ export interface AuctionLot {
   claimPass: ClaimPass | null;
   fulfillment: FulfillmentRecord | null;
   rivalBotEnabled: boolean;
+  /** Set while the winning bid is unpaid after a failed settle; cleared once it settles. */
+  settleError?: string;
   externalPendingBids: ExternalPendingBid[];
   /** Backwards-compatible alias for the most recently created external pending invoice. */
   externalPendingBid: ExternalPendingBid | null;
