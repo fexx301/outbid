@@ -164,7 +164,15 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     const lot = engine.getLot(lotId);
     return lot.status === "SETTLING" || (lot.status === "LIVE" && Boolean(lot.currentLeaderBidId));
   };
-  const showIdle = () => engine.getLots().every((l) => !lotInProgress(l.id));
+  // A buyer may replay the show only when no auction is mid-flight and no buyer's delivery details are still needed.
+  const showIdle = () =>
+    engine
+      .getLots()
+      .every(
+        (l) =>
+          !lotInProgress(l.id) &&
+          (!l.fulfillment?.submittedAt || l.fulfillment.status === "COMPLETED")
+      );
   const viewerOf = (req: Request): Viewer => ({
     sessionId: viewerSessionId(req),
     isSeller: isSeller(req),
