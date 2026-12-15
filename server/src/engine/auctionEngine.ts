@@ -1472,6 +1472,14 @@ export class AuctionEngine {
               rebHash = ksPay.payment_hash;
             } else {
               rebate.payoutMode = "invoice";
+              // The bidder wrote this invoice, so its amount is theirs to choose: pay only an exact match.
+              // shortcut: the invoice's asset is not checked; seller channels hold only the configured UDT so another asset cannot route. Check attrs.udt_script before mainnet.
+              const { amount } = await this.cluster.clients.seller.parseInvoice(target.target);
+              if (!amount || BigInt(amount) !== rebateUnits) {
+                rebate.status = "FAILED";
+                rebate.error = `Return invoice amount ${amount ? formatUnits(BigInt(amount), this.cluster.config.udtDecimals) : "(none)"} does not match the earned rebate $${rebate.amountDisplay}`;
+                continue;
+              }
               const { result: invPay } = await this.cluster.clients.seller.sendPayment({
                 invoice: target.target,
                 summary: `External Rebate $${rebate.amountDisplay} ${this.cluster.config.udtSymbol} -> return invoice`,

@@ -305,6 +305,15 @@ export class FiberRpcClient {
     });
   }
 
+  async parseInvoice(invoice: string): Promise<{ amount?: string }> {
+    const { result } = await this.call<{ invoice: { amount?: string | null } }>(
+      "parse_invoice",
+      [{ invoice }],
+      { silent: true, summary: "Parse return invoice" }
+    );
+    return { amount: result.invoice.amount ?? undefined };
+  }
+
   async getInvoice(
     paymentHash: string,
     silent = true

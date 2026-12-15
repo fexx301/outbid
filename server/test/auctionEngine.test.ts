@@ -323,6 +323,94 @@ describe("Outbid deterministic auction invariants", () => {
     }
   });
 
+  it("pays a return-invoice rebate only when the invoice amount equals the earned rebate", async () => {
+    const winSecret = generateHoldSecret();
+    const exactInvoice = "fibt" + "a".repeat(40);
+    const greedyInvoice = "fibt" + "b".repeat(40);
+    const paid: string[] = [];
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      clients: {
+        seller: {
+          settleInvoice: async () => ({ result: {}, durationMs: 5 }),
+          parseInvoice: async (inv: string) => ({
+            amount: "0x" + (inv === exactInvoice ? parseUsdToUnits(0.3) : parseUsdToUnits(15)).toString(16),
+          }),
+          sendPayment: async (opts: { invoice: string }) => {
+            paid.push(opts.invoice);
+            return { result: { payment_hash: "0x" + "77".repeat(32) }, durationMs: 9 };
+          },
+          waitPaymentTerminal: async () => ({
+            payment: { payment_hash: "0x" + "77".repeat(32), status: "Success", fee: "0x0" },
+            elapsedMs: 9,
+          }),
+        },
+        bidder_a: {
+          waitPaymentTerminal: async () => ({
+            payment: {
+              payment_hash: winSecret.paymentHash,
+              payment_preimage: winSecret.paymentPreimage,
+              status: "Success",
+              fee: "0x0",
+            },
+            elapsedMs: 8,
+          }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+    const lot = engine.getLot("holo-dragon-96");
+    lot.bids.push({
+      id: "win",
+      lotId: lot.id,
+      bidderRole: "bidder_a",
+      bidderLabel: "Ada",
+      amountUnits: parseUsdToUnits(14).toString(),
+      amountDisplay: "14.00",
+      incrementUnits: "0",
+      incrementDisplay: "0.00",
+      rail: "FIBER_RUSD",
+      paymentHash: winSecret.paymentHash,
+      invoiceAddress: "fibt14...",
+      status: "LOCKED",
+      lockLatencyMs: 30,
+      rebateAccruedUnits: "0",
+      rebateAccruedDisplay: "0.00",
+      createdAt: new Date().toISOString(),
+    });
+    lot.currentLeaderBidId = "win";
+    (engine as unknown as { preimages: Map<string, string> }).preimages.set(
+      winSecret.paymentHash,
+      winSecret.paymentPreimage
+    );
+    for (const [id, target] of [["greedy", greedyInvoice], ["exact", exactInvoice]]) {
+      lot.rebates.push({
+        id,
+        lotId: lot.id,
+        bidId: `ext-${id}`,
+        bidderRole: "external",
+        bidderLabel: id,
+        amountUnits: parseUsdToUnits(0.3).toString(),
+        amountDisplay: "0.30",
+        fromBidJumpDisplay: "$12.00 -> $14.00",
+        status: "ACCRUED",
+        rebateTarget: target,
+      });
+    }
+
+    const settled = await engine.settleLot(lot.id);
+    assert.equal(settled.status, "SETTLED");
+    assert.deepEqual(paid, [exactInvoice]);
+    assert.equal(settled.rebates.find((r) => r.id === "greedy")?.status, "FAILED");
+    assert.match(settled.rebates.find((r) => r.id === "greedy")?.error ?? "", /does not match/);
+    assert.equal(settled.rebates.find((r) => r.id === "exact")?.status, "PAID");
+  });
+
   it("allocates 3 independent multiplayer bidder seats, routes 4th visitor to spectator, and protects leading seats from stale pruning", () => {
     const room = new RoomManager({
       bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
