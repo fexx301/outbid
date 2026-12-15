@@ -197,6 +197,8 @@ export interface ExternalPendingBid {
   qrDataUrl: string;
   rebateTarget?: string;
   rebateTargetKind?: "keysend" | "invoice";
+  /** Room session of the browser that minted this QR; it owns the bid if it wins. */
+  ownerSessionId?: string;
   createdAt: string;
 }
 

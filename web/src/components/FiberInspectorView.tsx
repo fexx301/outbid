@@ -18,6 +18,7 @@ import {
   type AppSnapshot,
   type AuctionLot,
   type BidderRole,
+  type JoinedSession,
 } from "../api";
 import { ChannelHUD } from "./ChannelHUD";
 import { AdversarialLab } from "./AdversarialLab";
@@ -27,6 +28,8 @@ interface FiberInspectorViewProps {
   lot: AuctionLot;
   onSnapshot: (snap: AppSnapshot) => void;
   onSelectLot: (lotId: string) => void;
+  /** The server ties an External QR bid to this browser's session, creating one if needed. */
+  onSession: (session: JoinedSession) => void;
 }
 
 export function FiberInspectorView({
@@ -34,6 +37,7 @@ export function FiberInspectorView({
   lot,
   onSnapshot,
   onSelectLot,
+  onSession,
 }: FiberInspectorViewProps) {
   const { network, channels, rpcLogs, lastRefusals, lots } = snapshot;
   const [selectedRole, setSelectedRole] = useState<BidderRole>("bidder_a");
@@ -105,12 +109,13 @@ export function FiberInspectorView({
     setBusy("ext");
     setError(null);
     try {
-      await createExternalInvoice({
+      const res = await createExternalInvoice({
         lotId: lot.id,
         amountUsd: Number(lot.nextMinBidDisplay),
         bidderLabel: extLabel,
         rebateTarget: extRebateTarget.trim() || undefined,
       });
+      onSession(res.session);
       setStatusNote(
         `Minted concurrent Hold Invoice QR for ${extLabel} ($${lot.nextMinBidDisplay}) without replacing other open QRs.`
       );

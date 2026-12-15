@@ -41,6 +41,13 @@ export function redactLot(lot: AuctionLot, viewer: Viewer): AuctionLot {
   return {
     ...lot,
     bids: lot.bids.map((b) => ({ ...b, sessionId: ownOnly(b.sessionId, viewer) })),
+    externalPendingBids: lot.externalPendingBids.map((p) => ({
+      ...p,
+      ownerSessionId: ownOnly(p.ownerSessionId, viewer),
+    })),
+    externalPendingBid: lot.externalPendingBid
+      ? { ...lot.externalPendingBid, ownerSessionId: ownOnly(lot.externalPendingBid.ownerSessionId, viewer) }
+      : null,
     claimPass: lot.claimPass ? redactClaimPass(lot.claimPass, showPrivate, viewer) : null,
     fulfillment: lot.fulfillment ? redactFulfillment(lot.fulfillment, showPrivate) : null,
   };

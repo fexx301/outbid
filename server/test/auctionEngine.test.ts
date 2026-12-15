@@ -540,6 +540,54 @@ describe("Outbid deterministic auction invariants", () => {
     }
   });
 
+  it("ties a paid External QR bid to the session that minted it, visible only to that session", async () => {
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      clients: {
+        seller: {
+          newHoldInvoice: async ({ paymentHash }: { paymentHash: string }) => ({
+            result: {
+              invoice_address: `fibt1owned${"a".repeat(24)}`,
+              invoice: { currency: "Fibt", amount: "0x1", data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] } },
+            },
+            durationMs: 2,
+          }),
+          getInvoice: async () => ({ status: "Received" }),
+          cancelInvoice: async () => ({ result: {}, durationMs: 1 }),
+        },
+      },
+    } as unknown as FiberCluster;
+
+    const engine = new AuctionEngine(stubCluster, { stateFilePath: null });
+    try {
+      await engine.createExternalHoldBid({
+        lotId: "holo-dragon-96",
+        amountUsd: 10,
+        bidderLabel: "Wendy's wallet",
+        ownerSessionId: "sess-wendy",
+      });
+      const pendingView = redactLot(engine.getLot("holo-dragon-96"), { isSeller: false });
+      assert.equal(pendingView.externalPendingBids[0].ownerSessionId, undefined);
+
+      for (let i = 0; i < 40 && !engine.getLot("holo-dragon-96").currentLeaderBidId; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const lot = engine.getLot("holo-dragon-96");
+      const leader = lot.bids.find((b) => b.id === lot.currentLeaderBidId);
+      assert.equal(leader?.bidderRole, "external");
+      assert.equal(leader?.sessionId, "sess-wendy");
+      assert.equal(redactLot(lot, { sessionId: "sess-other", isSeller: false }).bids[0].sessionId, undefined);
+      assert.equal(redactLot(lot, { sessionId: "sess-wendy", isSeller: false }).bids[0].sessionId, "sess-wendy");
+    } finally {
+      engine.stopClock();
+    }
+  });
+
   it("completes physical & digital post-hammer fulfillment, verifies manifest hash, and derives accurate show metrics", async () => {
     const winPhys = generateHoldSecret();
     const winDig = generateHoldSecret();

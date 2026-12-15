@@ -1133,6 +1133,7 @@ export class AuctionEngine {
     amountUsd: number;
     bidderLabel?: string;
     rebateTarget?: string;
+    ownerSessionId?: string;
   }): Promise<{ lot: AuctionLot; pendingBid: ExternalPendingBid }> {
     const lot = this.getLot(opts.lotId);
     if (lot.status !== "LIVE") {
@@ -1188,6 +1189,7 @@ export class AuctionEngine {
       qrDataUrl,
       rebateTarget: classifiedTarget?.target,
       rebateTargetKind: classifiedTarget?.kind,
+      ownerSessionId: opts.ownerSessionId,
       createdAt: new Date().toISOString(),
     };
 
@@ -1319,6 +1321,7 @@ export class AuctionEngine {
         lotId: lot.id,
         bidderRole: "external",
         bidderLabel: pending.bidderLabel,
+        sessionId: pending.ownerSessionId,
         amountUnits: amountUnits.toString(),
         amountDisplay: pending.amountDisplay,
         incrementUnits: incrementUnits.toString(),

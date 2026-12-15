@@ -339,6 +339,10 @@ export function App() {
             lot={currentLot}
             onSnapshot={applySnapshot}
             onSelectLot={(id) => setSelectedLotId(id)}
+            onSession={(sess) => {
+              setSession(sess);
+              saveStoredSession(sess);
+            }}
           />
         )}
 

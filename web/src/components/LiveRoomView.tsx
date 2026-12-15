@@ -242,12 +242,14 @@ export function LiveRoomView({
       .reduce((acc, r) => acc + Number(r.amountDisplay), 0);
   }, [lot.rebates, seatedRole]);
 
+  // The server sends winnerSessionId only to the winning session, so this also covers External QR winners.
   const isWinner = Boolean(
     lot.status === "SETTLED" &&
-      lot.claimPass &&
-      seatedRole &&
-      lot.claimPass.winnerRole === seatedRole
+      session &&
+      lot.claimPass?.winnerSessionId === session.sessionId
   );
+  // Pickup code and delivery details reach only the winner and the seller.
+  const ownsOrder = Boolean(lot.fulfillment?.redemptionCode);
 
   const minNextUsd = Number(lot.nextMinBidDisplay);
   const targetBidUsd = Number((minNextUsd + jumpExtra).toFixed(2));
@@ -973,7 +975,11 @@ export function LiveRoomView({
                           </span>
                         </div>
 
-                        {lot.fulfillment.type === "digital" ? (
+                        {!ownsOrder ? (
+                          <p className="text-xs text-zinc-400">
+                            The pickup code and delivery details are private to the winner and the seller.
+                          </p>
+                        ) : lot.fulfillment.type === "digital" ? (
                           <div className="space-y-2.5">
                             <div className="rounded-lg border border-white/[0.06] bg-[#121215] px-3 py-2 font-mono text-xs">
                               <div className="text-[10px] text-zinc-500">UNLOCK CODE</div>

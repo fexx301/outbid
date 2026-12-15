@@ -10,7 +10,13 @@ import { AutopilotManager } from "./engine/autopilot.js";
 import { resolveStateFilePath } from "./engine/persistence.js";
 import { RivalAutoBidder } from "./engine/rivalBot.js";
 import { RoomManager } from "./engine/roomSessions.js";
-import { canSeeWinnerPrivate, redactClaimPass, redactSnapshot, type Viewer } from "./engine/redact.js";
+import {
+  canSeeWinnerPrivate,
+  redactClaimPass,
+  redactLot,
+  redactSnapshot,
+  type Viewer,
+} from "./engine/redact.js";
 import { sha256Hex } from "./fiber/client.js";
 import type {
   AppSnapshot,
@@ -668,17 +674,25 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/external-invoice", async (req, res) => {
     try {
       const { amountUsd, bidderLabel, rebateTarget } = req.body ?? {};
+      const label = typeof bidderLabel === "string" ? bidderLabel : undefined;
+      // The minting browser owns this bid; one that has not joined gets a spectator session to claim a win with.
+      const sid = viewerSessionId(req);
+      const session =
+        (sid ? room.getSession(sid) : undefined) ??
+        room.join({ sessionId: sid, nickname: label, preferredSeat: "spectator" });
       const { lot, pendingBid } = await engine.createExternalHoldBid({
         lotId: req.params.lotId,
         amountUsd: Number(amountUsd),
-        bidderLabel: typeof bidderLabel === "string" ? bidderLabel : undefined,
+        bidderLabel: label,
         rebateTarget: typeof rebateTarget === "string" ? rebateTarget : undefined,
+        ownerSessionId: session.sessionId,
       });
       res.json({
         ok: true,
+        session,
         pendingBid,
         externalPendingBid: pendingBid,
-        externalPendingBids: lot.externalPendingBids,
+        externalPendingBids: redactLot(lot, viewerOf(req)).externalPendingBids,
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });

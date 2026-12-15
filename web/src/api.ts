@@ -195,6 +195,7 @@ export function createExternalInvoice(opts: {
 }) {
   return jsonReq<{
     ok: true;
+    session: JoinedSession;
     pendingBid: AppSnapshot["lots"][number]["externalPendingBids"][number];
     externalPendingBids: AppSnapshot["lots"][number]["externalPendingBids"];
   }>(`/api/lots/${encodeURIComponent(opts.lotId)}/external-invoice`, {
