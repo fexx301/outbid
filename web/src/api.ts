@@ -59,6 +59,16 @@ export function viewerIdentity(): { sessionId?: string; sellerKey?: string } {
   }
 }
 
+/** For requests that cannot set headers (EventSource, plain links). */
+export function withViewerQuery(path: string): string {
+  const { sessionId, sellerKey } = viewerIdentity();
+  const q = new URLSearchParams();
+  if (sessionId) q.set("sessionId", sessionId);
+  if (sellerKey) q.set("key", sellerKey);
+  const qs = q.toString();
+  return qs ? `${path}${path.includes("?") ? "&" : "?"}${qs}` : path;
+}
+
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
   const { sessionId, sellerKey } = viewerIdentity();
   const headers: Record<string, string> = { "Content-Type": "application/json" };

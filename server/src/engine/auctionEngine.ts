@@ -1511,12 +1511,8 @@ export class AuctionEngine {
         }
       }
 
-      // Deterministic one-time redemption code bound to preimage + lotId
-      const codeDigest = crypto
-        .createHash("sha256")
-        .update(`${preimage}:${lot.id}`)
-        .digest("hex")
-        .toUpperCase();
+      // Random, not derived from the preimage: the preimage is published in the receipt, the pickup code must stay the winner's.
+      const codeDigest = crypto.randomBytes(8).toString("hex").toUpperCase();
       const redemptionCode = `OB-${codeDigest.slice(0, 4)}-${codeDigest.slice(4, 8)}`;
 
       const dec = this.cluster.config.udtDecimals;
@@ -1531,7 +1527,8 @@ export class AuctionEngine {
         winnerRole: winnerBid.bidderRole,
         winningAmountUnits: winningUnits.toString(),
         paymentHash: winnerBid.paymentHash,
-        redemptionCode,
+        // Signs a commitment, so the public receipt binds the code without revealing it.
+        redemptionCodeSha256: "0x" + crypto.createHash("sha256").update(redemptionCode).digest("hex"),
         settledAt,
       });
       const manifestSha256 =

@@ -81,7 +81,12 @@ for (const entry of data.settlementReceipts) {
     parsedManifest.lotId === entry.lotId &&
     parsedManifest.paymentHash === cp.paymentHash &&
     parsedManifest.winningAmountUnits === cp.winningAmountUnits &&
-    parsedManifest.redemptionCode === entry.redemptionCode &&
+    // New receipts sign sha256(code) and the export hides the code from non-sellers; older ones signed the code itself.
+    (parsedManifest.redemptionCodeSha256
+      ? entry.redemptionCode == null ||
+        "0x" + crypto.createHash("sha256").update(entry.redemptionCode).digest("hex") ===
+          parsedManifest.redemptionCodeSha256
+      : parsedManifest.redemptionCode === entry.redemptionCode) &&
     parsedManifest.winnerRole === cp.winnerRole;
 
   check(
@@ -92,7 +97,7 @@ for (const entry of data.settlementReceipts) {
   check(
     `Receipt [${entry.lotId}] SHA-256(manifest) === manifest_sha256 & payload fields`,
     manifestHash.toLowerCase() === cp.manifestSha256.toLowerCase() && fieldsMatch,
-    `redemption=${entry.redemptionCode}`
+    `redemption=${entry.redemptionCode ?? "(hidden)"}`
   );
   check(
     `Receipt [${entry.lotId}] ECDSA-P256 seller signature verified locally`,

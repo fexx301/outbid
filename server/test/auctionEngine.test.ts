@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
 import { AutopilotManager } from "../src/engine/autopilot.js";
 import { RivalAutoBidder } from "../src/engine/rivalBot.js";
 import { RoomManager } from "../src/engine/roomSessions.js";
+import { redactLot, redactSnapshot } from "../src/engine/redact.js";
 import { SellerReceiptSigner } from "../src/crypto/sellerSigner.js";
 import {
   loadPersistedState,
@@ -468,6 +470,14 @@ describe("Outbid deterministic auction invariants", () => {
     assert.equal(await autopilot.evaluateRoleForLot("bidder_a", "holo-dragon-96"), false);
     assert.equal(autopilot.getPlan("bidder_a")?.enabled, false);
     assert.match(autopilot.getPlan("bidder_a")?.lastActionNote ?? "", /changed hands/);
+
+    // Seat session ids are bearer tokens: each viewer sees only their own
+    const snap = { room: room.getSnapshot(), lots: [] } as unknown as Parameters<typeof redactSnapshot>[0];
+    const seen = redactSnapshot(snap, { sessionId: maya.sessionId, isSeller: false });
+    assert.deepEqual(
+      seen.room.seats.map((seat) => seat.sessionId),
+      [maya.sessionId, undefined, undefined]
+    );
   });
 
   it("enforces seller-controlled incentive modes and max rebate budget cap", () => {
@@ -662,7 +672,7 @@ describe("Outbid deterministic auction invariants", () => {
       assert.equal(metrics.ordersPaid, 2);
       assert.equal(metrics.ordersDispatched, 2);
       assert.equal(metrics.ordersCompleted, 1);
-      // Verify ECDSA-P256 seller signature binds manifest & redemptionCode
+      // Verify ECDSA-P256 seller signature binds manifest & a commitment to the redemptionCode
       assert.ok(settledPhys.claimPass?.sellerSignatureHex);
       assert.ok(settledPhys.claimPass?.sellerPublicKeyJwk);
       assert.equal(
@@ -673,11 +683,40 @@ describe("Outbid deterministic auction invariants", () => {
         ),
         true
       );
-      assert.ok(
-        settledPhys.claimPass!.manifestPayload.includes(
-          settledPhys.fulfillment!.redemptionCode
-        )
+      const code = settledPhys.fulfillment!.redemptionCode;
+      assert.ok(!settledPhys.claimPass!.manifestPayload.includes(code), "public receipt must not reveal the pickup code");
+      assert.equal(
+        JSON.parse(settledPhys.claimPass!.manifestPayload).redemptionCodeSha256,
+        "0x" + crypto.createHash("sha256").update(code).digest("hex")
       );
+      assert.notEqual(
+        code.slice(3).replace("-", ""),
+        crypto
+          .createHash("sha256")
+          .update(`${settledPhys.claimPass!.paymentPreimage}:${settledPhys.id}`)
+          .digest("hex")
+          .slice(0, 8)
+          .toUpperCase(),
+        "pickup code must not be derivable from the published preimage"
+      );
+
+      // Strangers see neither the pickup code nor the delivery details; the winner and seller do
+      const stranger = redactLot(settledPhys, { sessionId: "sess-stranger", isSeller: false });
+      assert.equal(stranger.claimPass?.redemptionCode, undefined);
+      assert.equal(stranger.claimPass?.winnerSessionId, undefined);
+      assert.equal(stranger.fulfillment?.redemptionCode, "");
+      assert.equal(stranger.fulfillment?.redemptionQrDataUrl, "");
+      assert.equal(stranger.fulfillment?.contactOrAddress, undefined);
+      assert.equal(stranger.fulfillment?.recipientName, undefined);
+      assert.ok(stranger.bids.every((b) => b.sessionId === undefined));
+      const winnerSession = settledPhys.claimPass!.winnerSessionId;
+      assert.ok(winnerSession, "winning bid must record its owning session");
+      const winnerView = redactLot(settledPhys, { sessionId: winnerSession, isSeller: false });
+      assert.equal(winnerView.fulfillment?.redemptionCode, code);
+      assert.equal(winnerView.fulfillment?.contactOrAddress, "@ada_tcg");
+      const sellerView = redactLot(settledPhys, { isSeller: true });
+      assert.equal(sellerView.fulfillment?.contactOrAddress, "@ada_tcg");
+      assert.equal(sellerView.claimPass?.redemptionCode, code);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

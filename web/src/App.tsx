@@ -5,6 +5,7 @@ import {
   joinRoom,
   SELLER_KEY_STORAGE_KEY,
   SESSION_STORAGE_KEY,
+  withViewerQuery,
   type AppSnapshot,
   type AuctionLot,
   type JoinedSession,
@@ -171,7 +172,8 @@ export function App() {
         setLoadError(err instanceof Error ? err.message : String(err));
       });
 
-    const es = new EventSource("/api/stream");
+    // Snapshots are redacted per viewer, so reconnect as whoever is now joined.
+    const es = new EventSource(withViewerQuery("/api/stream"));
     es.addEventListener("snapshot", (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as AppSnapshot;
@@ -188,7 +190,7 @@ export function App() {
       active = false;
       es.close();
     };
-  }, []);
+  }, [session?.sessionId]);
 
   const currentLot: AuctionLot | undefined = useMemo(() => {
     if (!snapshot) return undefined;

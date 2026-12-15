@@ -209,7 +209,7 @@ export function ClaimPassModal({ lot, udtSymbol, onClose }: ClaimPassModalProps)
           <code className="font-mono text-zinc-400">winner</code>,{" "}
           <code className="font-mono text-zinc-400">amount</code>,{" "}
           <code className="font-mono text-zinc-400">paymentHash</code>,{" "}
-          <code className="font-mono text-zinc-400">redemptionCode</code>), while{" "}
+          <code className="font-mono text-zinc-400">sha256(redemptionCode)</code>), while{" "}
           <code className="font-mono text-zinc-400">payment_preimage</code> proves Fiber settlement.
         </p>
 

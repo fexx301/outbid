@@ -165,7 +165,7 @@ node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
 ```
 
 **Verified output (`25/25` independent checks passed, `0` failures):**
-- **4/4 Settled Receipts:** Every lot's `SHA-256(payment_preimage) === payment_hash`, `SHA-256(manifestPayload) === manifest_sha256` (binding `lotId`, `winnerRole`, `winningAmountUnits`, `paymentHash`, `redemptionCode`), and `ECDSA-P256` seller signature (`ecdsa-p256:b7ed41c929888b46`) verified locally.
+- **4/4 Settled Receipts:** Every lot's `SHA-256(payment_preimage) === payment_hash`, `SHA-256(manifestPayload) === manifest_sha256` (binding `lotId`, `winnerRole`, `winningAmountUnits`, `paymentHash`, `redemptionCode`; receipts issued after this run sign `sha256(redemptionCode)` instead, so the public receipt no longer reveals the pickup code), and `ECDSA-P256` seller signature (`ecdsa-p256:b7ed41c929888b46`) verified locally.
 - **Bid Attribution Recalculated from Raw Events:** `13` funded bids (`6 manual · 7 autopilot · 0 demo_rival_bot`), `3` human-controlled accounts (`2` participating across `≥ 2` distinct lots = `66.7%` return), `63.3 ms` average unlock latency across `9` releases, `$160.00` total show bid volume.
 - **Exact 4-Node UDT Supply & Channel Conservation (`$120.00 === $120.00`, `0` locked TLCs):**
 

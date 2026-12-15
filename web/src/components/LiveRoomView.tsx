@@ -25,6 +25,7 @@ import {
   placeBid,
   sendRoomReaction,
   setActiveRoomLot,
+  withViewerQuery,
   setAutoAdvance,
   stopAutopilot,
   strikeHammerNow,
@@ -982,7 +983,7 @@ export function LiveRoomView({
                             </div>
                             <div className="flex flex-wrap gap-2">
                               <a
-                                href={`/api/lots/${encodeURIComponent(lot.id)}/digital-pass`}
+                                href={withViewerQuery(`/api/lots/${encodeURIComponent(lot.id)}/digital-pass`)}
                                 className="btn-press inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-[#0A0A0B] hover:bg-emerald-400"
                               >
                                 <DownloadSimple size={14} weight="bold" />

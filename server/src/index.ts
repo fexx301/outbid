@@ -10,6 +10,7 @@ import { AutopilotManager } from "./engine/autopilot.js";
 import { resolveStateFilePath } from "./engine/persistence.js";
 import { RivalAutoBidder } from "./engine/rivalBot.js";
 import { RoomManager } from "./engine/roomSessions.js";
+import { canSeeWinnerPrivate, redactClaimPass, redactSnapshot, type Viewer } from "./engine/redact.js";
 import { sha256Hex } from "./fiber/client.js";
 import type {
   AppSnapshot,
@@ -164,13 +165,24 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     return lot.status === "SETTLING" || (lot.status === "LIVE" && Boolean(lot.currentLeaderBidId));
   };
   const showIdle = () => engine.getLots().every((l) => !lotInProgress(l.id));
+  const viewerOf = (req: Request): Viewer => ({
+    sessionId: viewerSessionId(req),
+    isSeller: isSeller(req),
+  });
+  const snapshotFor = async (req: Request) =>
+    redactSnapshot(await buildSnapshot(cluster, engine, room, autopilot), viewerOf(req));
+  /** Buyer-side fulfillment belongs to the winner's session (or the seller). */
+  const requireWinner = (req: Request, res: Response, next: NextFunction) => {
+    if (canSeeWinnerPrivate(engine.getLot(String(req.params.lotId)), viewerOf(req))) return next();
+    res.status(403).json({ ok: false, error: "Only the winning bidder's session can do this" });
+  };
   const soloSeatedCaller = (req: Request) => {
     const sid = viewerSessionId(req);
     const sess = sid ? room.getSession(sid) : undefined;
     return Boolean(sess && sess.seat !== "spectator") && room.getActiveHumanSeatCount() < 2;
   };
 
-  const sseClients = new Set<Response>();
+  const sseClients = new Map<Response, Viewer>();
   let broadcastTimer: NodeJS.Timeout | null = null;
   let autopilot!: AutopilotManager;
 
@@ -181,9 +193,8 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       void (async () => {
         try {
           const snap = await buildSnapshot(cluster, engine, room, autopilot);
-          const payload = `event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`;
-          for (const res of sseClients) {
-            res.write(payload);
+          for (const [res, viewer] of sseClients) {
+            res.write(`event: snapshot\ndata: ${JSON.stringify(redactSnapshot(snap, viewer))}\n\n`);
           }
         } catch (err) {
           console.error("SSE broadcast error:", err);
@@ -252,9 +263,9 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.get("/api/state", async (_req, res) => {
+  app.get("/api/state", async (req, res) => {
     try {
-      res.json(await buildSnapshot(cluster, engine, room, autopilot));
+      res.json(await snapshotFor(req));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -275,7 +286,15 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
           `attachment; filename="outbid-evidence-${room.code.toLowerCase()}.json"`
         );
       }
-      res.json(pkg);
+      const viewer = viewerOf(req);
+      res.json({
+        ...pkg,
+        settlementReceipts: pkg.settlementReceipts.map((r) => ({
+          ...r,
+          claimPass: r.claimPass && redactClaimPass(r.claimPass, viewer.isSeller, viewer),
+          redemptionCode: viewer.isSeller ? r.redemptionCode : null,
+        })),
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -286,12 +305,11 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
-    sseClients.add(res);
+    sseClients.set(res, viewerOf(req));
     room.setSseConnectionCount(sseClients.size);
 
     try {
-      const snap = await buildSnapshot(cluster, engine, room, autopilot);
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify(await snapshotFor(req))}\n\n`);
     } catch (err) {
       res.write(`event: error\ndata: ${JSON.stringify({ error: String(err) })}\n\n`);
     }
@@ -330,7 +348,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         session,
-        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+        snapshot: await snapshotFor(req),
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -361,7 +379,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         session,
-        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+        snapshot: await snapshotFor(req),
       });
     } catch (err) {
       res.status(409).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -409,7 +427,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       room.nextAdvanceAt = null;
       autopilot.onActiveLotChanged(lotId);
       scheduleBroadcast();
-      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -462,7 +480,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         plan,
-        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+        snapshot: await snapshotFor(req),
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -485,7 +503,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       res.json({
         ok: true,
         plan,
-        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+        snapshot: await snapshotFor(req),
       });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -546,7 +564,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         autopilot.onActiveLotChanged(lot.id);
         scheduleBroadcast();
       }
-      res.status(201).json({ lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.status(201).json({ lot, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -565,7 +583,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
               ? Number(maxRebateBudgetUsd)
               : undefined,
       });
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, lot, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -623,7 +641,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         bid: result.bid,
         outbidRebate: result.outbidRebate ?? null,
         popcornExtended: result.popcornExtended,
-        snapshot: await buildSnapshot(cluster, engine, room, autopilot),
+        snapshot: await snapshotFor(req),
       });
     } catch (err) {
       if (err instanceof AuctionRefusalError) {
@@ -671,7 +689,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/trigger-rival", async (req, res) => {
     try {
       const triggered = await rivalBot.tryCounterBid(req.params.lotId, { force: true });
-      res.json({ ok: true, triggered, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, triggered, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -680,7 +698,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/settle", sellerOnly(soloSeatedCaller), async (req, res) => {
     try {
       const lot = await engine.settleLot(req.params.lotId);
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, lot, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -689,7 +707,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/reset", sellerOnly(), async (req, res) => {
     try {
       const lot = await engine.resetLot(req.params.lotId, Boolean(req.body?.rebalance));
-      res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, lot, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -698,7 +716,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/show/reset", sellerOnly(showIdle), async (req, res) => {
     try {
       await engine.resetShow(req.body?.rebalance !== false);
-      res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -706,7 +724,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   // --- Post-Auction Fulfillment & Digital Collectible Delivery ---
 
-  app.post("/api/lots/:lotId/fulfillment/submit", async (req, res) => {
+  app.post("/api/lots/:lotId/fulfillment/submit", requireWinner, async (req, res) => {
     try {
       const { deliveryMethod, recipientName, contactOrAddress } = req.body ?? {};
       const lot = engine.submitFulfillmentDetails(req.params.lotId, {
@@ -714,7 +732,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         recipientName: String(recipientName ?? ""),
         contactOrAddress: String(contactOrAddress ?? ""),
       });
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -726,7 +744,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         req.params.lotId,
         typeof req.body?.trackingOrPickupNote === "string" ? req.body.trackingOrPickupNote : undefined
       );
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -735,22 +753,22 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   app.post("/api/lots/:lotId/fulfillment/redeem", sellerOnly(), async (req, res) => {
     try {
       const lot = engine.redeemFulfillmentCode(req.params.lotId, String(req.body?.code ?? ""));
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.post("/api/lots/:lotId/fulfillment/confirm", async (req, res) => {
+  app.post("/api/lots/:lotId/fulfillment/confirm", requireWinner, async (req, res) => {
     try {
       const lot = engine.confirmFulfillmentReceipt(req.params.lotId);
-      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  app.get("/api/lots/:lotId/digital-pass", (req, res) => {
+  app.get("/api/lots/:lotId/digital-pass", requireWinner, (req, res) => {
     try {
       const lot = engine.getLot(req.params.lotId);
       if (lot.status !== "SETTLED" || !lot.claimPass || !lot.fulfillment) {
@@ -794,7 +812,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         return;
       }
       const result = await engine.runAdversarialRefusal(code);
-      res.json({ ok: true, result, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
+      res.json({ ok: true, result, snapshot: await snapshotFor(req) });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -834,7 +852,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       detachRival();
       rivalBot.dispose();
       engine.stopClock();
-      for (const r of sseClients) r.end();
+      for (const r of sseClients.keys()) r.end();
       sseClients.clear();
     },
   };
