@@ -438,6 +438,38 @@ describe("Outbid deterministic auction invariants", () => {
     assert.equal(room.getNicknameForRole("bidder_a", "fallback"), "Ada");
   });
 
+  it("never lets the rival bot or a stale Autopilot plan spend from another person's seat", async () => {
+    const room = new RoomManager({
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      initialLotId: "holo-dragon-96",
+    });
+    const ada = room.join({ nickname: "Ada" });
+    room.join({ nickname: "Tobi" });
+    assert.equal(room.pickUnoccupiedRole("bidder_a"), "bidder_c");
+    room.join({ nickname: "Femi" });
+    assert.equal(room.pickUnoccupiedRole("bidder_a"), null);
+
+    const stubEngine = {
+      getLot: () => ({ id: "holo-dragon-96", status: "LIVE", bids: [], currentLeaderBidId: null }),
+      onChange: () => () => {},
+    } as unknown as AuctionEngine;
+    const autopilot = new AutopilotManager(stubEngine, {} as FiberCluster, room);
+    autopilot.savePlan({
+      role: "bidder_a",
+      ownerSessionId: ada.sessionId,
+      enabled: true,
+      hardSpendCapUsd: 25,
+      maxWins: 1,
+      lotMaxBidsUsd: { "holo-dragon-96": 14 },
+    });
+    room.leave(ada.sessionId);
+    const maya = room.join({ nickname: "Maya", preferredSeat: "bidder_a" });
+    assert.equal(maya.seat, "bidder_a");
+    assert.equal(await autopilot.evaluateRoleForLot("bidder_a", "holo-dragon-96"), false);
+    assert.equal(autopilot.getPlan("bidder_a")?.enabled, false);
+    assert.match(autopilot.getPlan("bidder_a")?.lastActionNote ?? "", /changed hands/);
+  });
+
   it("enforces seller-controlled incentive modes and max rebate budget cap", () => {
     const jump = parseUsdToUnits(4);
     assert.equal(formatUnits(computeOutbidRebate(jump, 0)), "0.00"); // Classic

@@ -306,7 +306,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.post("/api/room/seat", async (req, res) => {
     try {
-      const { sessionId, seat, allowTakeover } = req.body ?? {};
+      const { sessionId, seat } = req.body ?? {};
       if (typeof sessionId !== "string" || !sessionId.trim()) {
         res.status(400).json({ ok: false, error: "sessionId is required" });
         return;
@@ -323,7 +323,6 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
       const session = room.switchSeat({
         sessionId,
         seat,
-        allowTakeover: Boolean(allowTakeover),
       });
       scheduleBroadcast();
       res.json({
@@ -396,28 +395,18 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.post("/api/autopilot/plan", async (req, res) => {
     try {
-      const { sessionId, bidderRole, enabled, hardSpendCapUsd, maxWins, lotMaxBidsUsd } =
-        req.body ?? {};
+      const { sessionId, enabled, hardSpendCapUsd, maxWins, lotMaxBidsUsd } = req.body ?? {};
       let resolvedRole: BidderRole | undefined;
       let resolvedNick: string | undefined;
+      let ownerSessionId: string | undefined;
 
       if (typeof sessionId === "string" && sessionId.trim()) {
         const sess = room.heartbeat(sessionId);
         if (sess && sess.seat !== "spectator") {
           resolvedRole = sess.seat;
           resolvedNick = sess.nickname;
+          ownerSessionId = sess.sessionId;
         }
-      }
-      if (
-        !resolvedRole &&
-        (bidderRole === "bidder_a" || bidderRole === "bidder_b" || bidderRole === "bidder_c")
-      ) {
-        const explicitRole: BidderRole = bidderRole;
-        resolvedRole = explicitRole;
-        resolvedNick = room.getNicknameForRole(
-          explicitRole,
-          cluster.getNodeLabel(explicitRole)
-        );
       }
       if (!resolvedRole || !cluster.hasBidder(resolvedRole)) {
         res.status(400).json({
@@ -429,6 +418,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
       const plan = autopilot.savePlan({
         role: resolvedRole,
+        ownerSessionId,
         nickname: resolvedNick,
         enabled: Boolean(enabled),
         hardSpendCapUsd: Number(hardSpendCapUsd),
@@ -448,20 +438,14 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   app.post("/api/autopilot/stop", async (req, res) => {
     try {
-      const { sessionId, bidderRole } = req.body ?? {};
+      const { sessionId } = req.body ?? {};
       let resolvedRole: BidderRole | undefined;
       if (typeof sessionId === "string" && sessionId.trim()) {
         const sess = room.heartbeat(sessionId);
         if (sess && sess.seat !== "spectator") resolvedRole = sess.seat;
       }
-      if (
-        !resolvedRole &&
-        (bidderRole === "bidder_a" || bidderRole === "bidder_b" || bidderRole === "bidder_c")
-      ) {
-        resolvedRole = bidderRole;
-      }
       if (!resolvedRole) {
-        res.status(400).json({ ok: false, error: "Valid seated bidder role is required" });
+        res.status(400).json({ ok: false, error: "Join a bidder seat to pause its Autopilot" });
         return;
       }
       const plan = autopilot.stopPlan(resolvedRole);
@@ -558,6 +542,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     try {
       const { bidderRole, amountUsd, rail, bidderLabel, sessionId } = req.body ?? {};
       let resolvedRole: BidderRole | undefined;
+      let ownerSessionId: string | undefined;
       let resolvedLabel: string | undefined =
         typeof bidderLabel === "string" ? bidderLabel : undefined;
 
@@ -565,6 +550,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         const sess = room.heartbeat(sessionId);
         if (sess && sess.seat !== "spectator") {
           resolvedRole = sess.seat;
+          ownerSessionId = sess.sessionId;
           if (!resolvedLabel) resolvedLabel = sess.nickname;
         }
       }
@@ -572,14 +558,16 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         !resolvedRole &&
         (bidderRole === "bidder_a" || bidderRole === "bidder_b" || bidderRole === "bidder_c")
       ) {
-        const explicitRole: BidderRole = bidderRole;
-        resolvedRole = explicitRole;
-        if (!resolvedLabel) {
-          resolvedLabel = room.getNicknameForRole(
-            explicitRole,
-            cluster.getNodeLabel(explicitRole)
-          );
+        // Without the seat's session, only an empty seat may be driven (Fiber Inspector solo proof).
+        if (room.getSessionIdForRole(bidderRole)) {
+          res.status(403).json({
+            ok: false,
+            error: `${room.getNicknameForRole(bidderRole, bidderRole)} holds this seat; join an open seat to bid`,
+          });
+          return;
         }
+        resolvedRole = bidderRole;
+        resolvedLabel = cluster.getNodeLabel(bidderRole);
       }
       if (!resolvedRole || !cluster.hasBidder(resolvedRole)) {
         res.status(400).json({
@@ -595,7 +583,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
         amountUsd: Number(amountUsd),
         rail: (rail as PaymentRail) ?? "FIBER_RUSD",
         bidderLabel: resolvedLabel,
-        sessionId: typeof sessionId === "string" ? sessionId : undefined,
+        sessionId: ownerSessionId,
       });
       res.json({
         ok: true,

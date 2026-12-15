@@ -223,9 +223,7 @@ export class RoomManager {
       if (role === excludeRole) continue;
       if (!this.findSeatHolder(role)) return role;
     }
-    for (const role of this.bidderRoles) {
-      if (role !== excludeRole) return role;
-    }
+    // Never borrow a seated human's channel for the bot.
     return null;
   }
 

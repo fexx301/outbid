@@ -6,6 +6,8 @@ import type { RoomManager } from "./roomSessions.js";
 
 export interface SaveAutopilotPlanInput {
   role: BidderRole;
+  /** Session that armed the plan; the plan stops bidding once someone else holds the seat. */
+  ownerSessionId?: string;
   nickname?: string;
   enabled: boolean;
   hardSpendCapUsd: number;
@@ -40,6 +42,8 @@ export class AutopilotManager {
   private readonly plans = new Map<BidderRole, AutopilotPlan>();
   private readonly timers = new Map<BidderRole, NodeJS.Timeout>();
   private readonly inFlight = new Set<BidderRole>();
+  // Kept out of AutopilotPlan because plans are broadcast to every viewer.
+  private readonly owners = new Map<BidderRole, string>();
 
   constructor(
     engine: AuctionEngine,
@@ -175,6 +179,8 @@ export class AutopilotManager {
     };
 
     this.plans.set(input.role, plan);
+    if (input.ownerSessionId) this.owners.set(input.role, input.ownerSessionId);
+    else this.owners.delete(input.role);
     this.cancelTimer(input.role);
     this.onUpdate?.();
 
@@ -269,6 +275,15 @@ export class AutopilotManager {
         ? lot.bids.find((b) => b.id === lot.currentLeaderBidId)
         : undefined;
       if (leader && leader.bidderRole === role) {
+        return false;
+      }
+
+      const owner = this.owners.get(role);
+      if (owner && this.room && this.room.getSessionIdForRole(role) !== owner) {
+        plan.enabled = false;
+        plan.lastActionNote = "Seat changed hands — Autopilot paused";
+        plan.updatedAt = new Date().toISOString();
+        this.onUpdate?.();
         return false;
       }
 
