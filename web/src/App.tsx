@@ -3,6 +3,8 @@ import {
   fetchState,
   heartbeatRoom,
   joinRoom,
+  SELLER_KEY_STORAGE_KEY,
+  SESSION_STORAGE_KEY,
   type AppSnapshot,
   type AuctionLot,
   type JoinedSession,
@@ -18,7 +20,19 @@ import { JoinSeatModal } from "./components/JoinSeatModal";
 import { AutopilotModal } from "./components/AutopilotModal";
 import { OutbidLogo } from "./components/OutbidLogo";
 
-const SESSION_STORAGE_KEY = "outbid_session_v2";
+// A seller opens Seller Studio once with ?key=…; keep it on this device and take it out of the address bar.
+(() => {
+  const url = new URL(window.location.href);
+  const key = url.searchParams.get("key");
+  if (!key) return;
+  try {
+    localStorage.setItem(SELLER_KEY_STORAGE_KEY, key);
+  } catch {
+    // ignore storage errors
+  }
+  url.searchParams.delete("key");
+  window.history.replaceState({}, "", url.toString());
+})();
 
 function loadStoredSession(): JoinedSession | null {
   try {

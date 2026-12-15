@@ -77,7 +77,7 @@ In our archived 4-lot Pudge Testnet run ([docs/evidence-4lot-pudge-testnet.json]
 
 ## Buyer & Seller Experience
 
-Outbid separates the consumer room, seller operations, and technical inspection into three dedicated views: **Live Drop** (`/`), **Seller Studio** (`?view=seller`), and **Fiber Inspector** (`?view=inspector`), plus a transparent **OBS / TikTok LIVE Broadcast Overlay** (`?view=overlay`).
+Outbid separates the consumer room, seller operations, and technical inspection into three dedicated views: **Live Drop** (`/`), **Seller Studio** (`?view=seller`), and **Fiber Inspector** (`?view=inspector`), plus a transparent **OBS / TikTok LIVE Broadcast Overlay** (`?view=overlay`). Seller actions (creating or resetting lots, ending a contested lot, incentives, dispatch) need the seller key (`OUTBID_SELLER_KEY`, opened once as `?view=seller&key=…`); buyers can still replay a finished show and end a lot in solo mode.
 
 ### Live Buyer Room (Desktop & Mobile)
 

@@ -1,5 +1,6 @@
 import cors from "cors";
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,6 +137,38 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
   const app = express();
   app.use(cors());
   app.use(express.json());
+
+  // Open for local dev; a Fly deploy without OUTBID_SELLER_KEY keeps seller routes locked rather than public.
+  const sellerKey = process.env.OUTBID_SELLER_KEY?.trim() || null;
+  const sellerRoutesOpen = !sellerKey && !process.env.FLY_APP_NAME;
+  const digest = (v: string) => crypto.createHash("sha256").update(v).digest();
+  const sellerKeyDigest = sellerKey ? digest(sellerKey) : null;
+  const isSeller = (req: Request): boolean => {
+    if (sellerRoutesOpen) return true;
+    if (!sellerKeyDigest) return false;
+    const given = req.get("x-outbid-seller-key") ?? (typeof req.query.key === "string" ? req.query.key : "");
+    return crypto.timingSafeEqual(digest(given), sellerKeyDigest);
+  };
+  const viewerSessionId = (req: Request): string | undefined => {
+    const v = req.get("x-outbid-session") ?? req.body?.sessionId ?? req.query.sessionId;
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  };
+  /** Seller-only, unless `buyerMay` says this request cannot disturb anyone else's auction. */
+  const sellerOnly =
+    (buyerMay?: (req: Request) => boolean) => (req: Request, res: Response, next: NextFunction) => {
+      if (isSeller(req) || buyerMay?.(req)) return next();
+      res.status(401).json({ ok: false, error: "Seller key required for this action" });
+    };
+  const lotInProgress = (lotId: string) => {
+    const lot = engine.getLot(lotId);
+    return lot.status === "SETTLING" || (lot.status === "LIVE" && Boolean(lot.currentLeaderBidId));
+  };
+  const showIdle = () => engine.getLots().every((l) => !lotInProgress(l.id));
+  const soloSeatedCaller = (req: Request) => {
+    const sid = viewerSessionId(req);
+    const sess = sid ? room.getSession(sid) : undefined;
+    return Boolean(sess && sess.seat !== "spectator") && room.getActiveHumanSeatCount() < 2;
+  };
 
   const sseClients = new Set<Response>();
   let broadcastTimer: NodeJS.Timeout | null = null;
@@ -364,7 +397,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     res.json({ ok: true, reaction });
   });
 
-  app.post("/api/room/active-lot", async (req, res) => {
+  app.post("/api/room/active-lot", sellerOnly(() => !lotInProgress(room.activeLotId)), async (req, res) => {
     try {
       const lotId = req.body?.lotId;
       if (typeof lotId !== "string") {
@@ -382,7 +415,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/room/auto-advance", async (req, res) => {
+  app.post("/api/room/auto-advance", sellerOnly(), async (req, res) => {
     room.autoAdvanceEnabled = Boolean(req.body?.enabled);
     if (!room.autoAdvanceEnabled) {
       room.nextAdvanceAt = null;
@@ -461,7 +494,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   // --- Lots, Seller Incentives & Multi-Lot Show Endpoints ---
 
-  app.post("/api/lots", async (req, res) => {
+  app.post("/api/lots", sellerOnly(), async (req, res) => {
     try {
       const {
         title,
@@ -519,7 +552,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/incentives", async (req, res) => {
+  app.post("/api/lots/:lotId/incentives", sellerOnly(), async (req, res) => {
     try {
       const { incentiveMode, rebateBps, maxRebateBudgetUsd } = req.body ?? {};
       const lot = engine.updateLotIncentives(req.params.lotId, {
@@ -644,7 +677,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/settle", async (req, res) => {
+  app.post("/api/lots/:lotId/settle", sellerOnly(soloSeatedCaller), async (req, res) => {
     try {
       const lot = await engine.settleLot(req.params.lotId);
       res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
@@ -653,7 +686,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/reset", async (req, res) => {
+  app.post("/api/lots/:lotId/reset", sellerOnly(), async (req, res) => {
     try {
       const lot = await engine.resetLot(req.params.lotId, Boolean(req.body?.rebalance));
       res.json({ ok: true, lot, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
@@ -662,7 +695,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/show/reset", async (req, res) => {
+  app.post("/api/show/reset", sellerOnly(showIdle), async (req, res) => {
     try {
       await engine.resetShow(req.body?.rebalance !== false);
       res.json({ ok: true, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });
@@ -687,7 +720,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/fulfillment/dispatch", async (req, res) => {
+  app.post("/api/lots/:lotId/fulfillment/dispatch", sellerOnly(), async (req, res) => {
     try {
       const lot = engine.dispatchFulfillment(
         req.params.lotId,
@@ -699,7 +732,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/fulfillment/redeem", async (req, res) => {
+  app.post("/api/lots/:lotId/fulfillment/redeem", sellerOnly(), async (req, res) => {
     try {
       const lot = engine.redeemFulfillmentCode(req.params.lotId, String(req.body?.code ?? ""));
       res.json({ ok: true, fulfillment: lot.fulfillment, snapshot: await buildSnapshot(cluster, engine, room, autopilot) });

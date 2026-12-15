@@ -317,6 +317,8 @@ export function LiveRoomView({
       const res = await setActiveRoomLot(nextId);
       onSnapshot(res.snapshot);
       onSelectLot(nextId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setActionBusy(null);
     }

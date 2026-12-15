@@ -44,11 +44,27 @@ export interface JoinedSession {
   lastSeenMs: number;
 }
 
+export const SESSION_STORAGE_KEY = "outbid_session_v2";
+export const SELLER_KEY_STORAGE_KEY = "outbid_seller_key";
+
+/** Who is asking: the server reveals a winner's private claim data and seller-only routes from these. */
+export function viewerIdentity(): { sessionId?: string; sellerKey?: string } {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    const sessionId = raw ? (JSON.parse(raw) as { sessionId?: string }).sessionId : undefined;
+    const sellerKey = localStorage.getItem(SELLER_KEY_STORAGE_KEY) ?? undefined;
+    return { sessionId, sellerKey };
+  } catch {
+    return {};
+  }
+}
+
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  const { sessionId, sellerKey } = viewerIdentity();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (sessionId) headers["x-outbid-session"] = sessionId;
+  if (sellerKey) headers["x-outbid-seller-key"] = sellerKey;
+  const res = await fetch(url, { headers, ...init });
   const data = await res.json();
   if (!res.ok) {
     const err = new Error(data.error ?? `Request failed (${res.status})`) as Error & {
