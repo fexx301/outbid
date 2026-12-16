@@ -197,6 +197,7 @@ export class AuctionEngine {
     if (saved.startingBalances) {
       this.startingBalances = { ...saved.startingBalances };
     }
+    this.resumeExternalPendingBids();
   }
 
   /**
@@ -1199,22 +1200,31 @@ export class AuctionEngine {
 
     lot.externalPendingBids.unshift(pendingBid);
     lot.externalPendingBid = lot.externalPendingBids[0] ?? null;
+    this.startExternalPoller(lot.id, paymentHash);
 
-    const tCreated = performance.now();
+    this.emit("lot_updated", { lotId: lot.id });
+    return { lot, pendingBid };
+  }
+
+  /** Watches one External QR Hold Invoice until it is paid (promote) or cancelled/expired (drop). */
+  private startExternalPoller(lotId: string, paymentHash: string): void {
+    this.stopExternalPollerByHash(paymentHash);
+    const tStarted = performance.now();
     const handle = setInterval(() => {
       void (async () => {
         try {
           const check = await this.cluster.clients.seller.getInvoice(paymentHash, true);
           if (check.status === "Received") {
             this.stopExternalPollerByHash(paymentHash);
-            await this.promoteExternalBid(lot.id, paymentHash, Math.round(performance.now() - tCreated));
+            await this.promoteExternalBid(lotId, paymentHash, Math.round(performance.now() - tStarted));
           } else if (check.status === "Cancelled" || check.status === "Expired") {
             this.stopExternalPollerByHash(paymentHash);
-            const idx = lot.externalPendingBids.findIndex((p) => p.paymentHash === paymentHash);
-            if (idx >= 0) {
+            const lot = this.lots.get(lotId);
+            const idx = lot ? lot.externalPendingBids.findIndex((p) => p.paymentHash === paymentHash) : -1;
+            if (lot && idx >= 0) {
               lot.externalPendingBids.splice(idx, 1);
               lot.externalPendingBid = lot.externalPendingBids[0] ?? null;
-              this.emit("lot_updated", { lotId: lot.id });
+              this.emit("lot_updated", { lotId });
             }
           }
         } catch {
@@ -1222,10 +1232,28 @@ export class AuctionEngine {
         }
       })();
     }, 350);
-    this.externalPollers.set(paymentHash, { lotId: lot.id, handle });
+    this.externalPollers.set(paymentHash, { lotId, handle });
+  }
 
-    this.emit("lot_updated", { lotId: lot.id });
-    return { lot, pendingBid };
+  /**
+   * After a restart, a minted External QR is still payable on the seller node. Resume watching it on a
+   * live lot (a payment made while we were down is then counted, or cancelled if it no longer qualifies);
+   * on any other lot cancel it, so a buyer's HTLC is never left locked until expiry.
+   */
+  private resumeExternalPendingBids(): void {
+    for (const lot of this.lots.values()) {
+      if (!lot.externalPendingBids?.length) continue;
+      if (lot.status === "LIVE") {
+        for (const pending of lot.externalPendingBids) this.startExternalPoller(lot.id, pending.paymentHash);
+        continue;
+      }
+      for (const pending of lot.externalPendingBids) {
+        void this.cluster.clients.seller.cancelInvoice(pending.paymentHash, "RESTART_ORPHAN").catch(() => {});
+        this.preimages.delete(pending.paymentHash);
+      }
+      lot.externalPendingBids = [];
+      lot.externalPendingBid = null;
+    }
   }
 
   private stopExternalPollerByHash(paymentHash: string): void {

@@ -56,9 +56,9 @@ export function loadPersistedState(
         maxRebateBudgetUnits: lot.maxRebateBudgetUnits ?? null,
         maxRebateBudgetDisplay: lot.maxRebateBudgetDisplay ?? null,
         fulfillment: lot.fulfillment ?? null,
-        // External invoice pollers do not survive process restart; clear stale pending QR cleanly.
-        externalPendingBids: [],
-        externalPendingBid: null,
+        // Kept so the engine can resume watching (or cancel) these Hold Invoices after a restart.
+        externalPendingBids: Array.isArray(lot.externalPendingBids) ? lot.externalPendingBids : [],
+        externalPendingBid: Array.isArray(lot.externalPendingBids) ? lot.externalPendingBids[0] ?? null : null,
         // Recover cleanly if the container terminated mid-settle before Claim Pass was persisted.
         status: lot.status === "SETTLING" ? "LIVE" : lot.status,
       };

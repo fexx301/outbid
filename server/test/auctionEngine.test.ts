@@ -726,6 +726,72 @@ describe("Outbid deterministic auction invariants", () => {
     }
   });
 
+  it("after a restart, counts an External QR paid while down and cancels QRs on lots that are no longer live", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "outbid-restart-"));
+    const stateFile = path.join(tmpDir, "state.json");
+    let invoiceStatus = "Open";
+    const cancelled: Array<{ hash: string; reason: string }> = [];
+    const stubCluster = {
+      config: {
+        udtDecimals: 8,
+        udtSymbol: "RUSD",
+        udtTypeScript: { code_hash: "0x" + "11".repeat(32), hash_type: "type", args: "0x01" },
+      },
+      bidderRoles: ["bidder_a", "bidder_b", "bidder_c"],
+      clients: {
+        seller: {
+          newHoldInvoice: async ({ paymentHash }: { paymentHash: string }) => ({
+            result: {
+              invoice_address: `fibt1restart${paymentHash.slice(2, 10)}${"a".repeat(24)}`,
+              invoice: { currency: "Fibt", amount: "0x1", data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] } },
+            },
+            durationMs: 2,
+          }),
+          getInvoice: async () => ({ status: invoiceStatus }),
+          cancelInvoice: async (hash: string, reason: string) => {
+            cancelled.push({ hash, reason });
+            return { result: {}, durationMs: 1 };
+          },
+        },
+      },
+    } as unknown as FiberCluster;
+
+    try {
+      const before = new AuctionEngine(stubCluster, { stateFilePath: stateFile });
+      const { pendingBid: live } = await before.createExternalHoldBid({
+        lotId: "holo-dragon-96",
+        amountUsd: 10,
+        bidderLabel: "Wendy's wallet",
+        ownerSessionId: "sess-wendy",
+      });
+      before.getLot("walkman-wm94").status = "LIVE";
+      const { pendingBid: stale } = await before.createExternalHoldBid({ lotId: "walkman-wm94", amountUsd: 8 });
+      before.getLot("walkman-wm94").status = "SETTLED";
+      before.flushState();
+      before.stopClock(); // the process dies; nothing cancels the QRs
+
+      invoiceStatus = "Received"; // Wendy pays while the server is down
+      const after = new AuctionEngine(stubCluster, { stateFilePath: stateFile });
+      try {
+        for (let i = 0; i < 40 && !after.getLot("holo-dragon-96").currentLeaderBidId; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const lot = after.getLot("holo-dragon-96");
+        const leader = lot.bids.find((b) => b.id === lot.currentLeaderBidId);
+        assert.equal(leader?.paymentHash, live.paymentHash);
+        assert.equal(leader?.sessionId, "sess-wendy");
+        assert.equal(lot.externalPendingBids.length, 0);
+
+        assert.deepEqual(cancelled, [{ hash: stale.paymentHash, reason: "RESTART_ORPHAN" }]);
+        assert.equal(after.getLot("walkman-wm94").externalPendingBids.length, 0);
+      } finally {
+        after.stopClock();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("completes physical & digital post-hammer fulfillment, verifies manifest hash, and derives accurate show metrics", async () => {
     const winPhys = generateHoldSecret();
     const winDig = generateHoldSecret();
