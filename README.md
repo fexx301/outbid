@@ -240,7 +240,7 @@ All payment operations in the hosted app use live `fnn v0.10.1` Fiber nodes on C
 ```bash
 npm install
 
-# 1. Run deterministic unit, Autopilot, ECDSA & reconciliation test suite (20/20 tests)
+# 1. Run deterministic unit, Autopilot, ECDSA & reconciliation test suite (22/22 tests)
 npm run test:unit
 
 # 2. Independently recalculate & verify the archived 4-lot Pudge Testnet run (25/25 checks)
