@@ -192,7 +192,7 @@ node scripts/verify-evidence.mjs docs/evidence-4lot-pudge-testnet.json
 
 **Verified output (`25/25` independent checks passed, `0` failures):**
 - **4/4 Settled Receipts:** Every lot's `SHA-256(payment_preimage) === payment_hash`, `SHA-256(manifestPayload) === manifest_sha256` (binding `lotId`, `winnerRole`, `winningAmountUnits`, `paymentHash`, `redemptionCode`; receipts issued after this run sign `sha256(redemptionCode)` instead, so the public receipt no longer reveals the pickup code), and `ECDSA-P256` seller signature (`ecdsa-p256:b7ed41c929888b46`) verified locally.
-- **Bid Attribution Recalculated from Raw Events:** `13` funded bids (`6 manual · 7 autopilot · 0 demo_rival_bot`), `3` human-controlled accounts (`2` participating across `≥ 2` distinct lots = `66.7%` return), `63.3 ms` average unlock latency across `9` releases, `$160.00` total show bid volume.
+- **Bid Attribution Recalculated from Raw Events:** `13` funded bids (`6 manual · 7 autopilot · 0 demo_rival_bot`), `3` bidder seats, all operated by the builder in this recorded run (`2` of them bid across `≥ 2` distinct lots)), `63.3 ms` average unlock latency across `9` releases, `$160.00` total show bid volume.
 - **Exact 4-Node UDT Supply & Channel Conservation (`$120.00 === $120.00`, `0` locked TLCs):**
 
 | Node | Captured Start | Purchases | Paid Rebates | Computed Final | Actual `fnn` Final | Delta |
@@ -222,7 +222,7 @@ All payment operations in the hosted app use live `fnn v0.10.1` Fiber nodes on C
 | Component | Status | Scope & Honest Disclosure |
 | :--- | :---: | :--- |
 | **CKB & Fiber cluster (`fnn v0.10.1`)** | **Live** | 4 real `fnn Fiber v0.10.1` nodes (`seller`, `bidder_a`, `bidder_b`, `bidder_c`) on CKB Pudge Testnet. |
-| **Channel asset (`RUSD` label)** | **Live Testnet xUDT** | Hosted demo uses a **seller-minted CKB Pudge Testnet xUDT test asset** labelled `RUSD` (`scripts/setup-testnet.mjs`). Uses the identical `funding_udt_type_script` / `udt_type_script` path for mainnet `USDI`/`RUSD` via config swap. |
+| **Channel asset (`RUSD` label)** | **Live Testnet xUDT** | Hosted demo uses a **seller-minted CKB Pudge Testnet xUDT test asset** labelled `RUSD` (`scripts/setup-testnet.mjs`). Mainnet `USDI`/`RUSD` would use the same `funding_udt_type_script` / `udt_type_script` path with a different config; mainnet is untested. |
 | **Multiplayer seats & External QR** | **Live Managed Testnet + Self-Custodial QR** | Quick-join Seats 1–3 map to dedicated managed testnet `fnn` nodes (`$25` / `$15` dual-funded channels) for instant multi-phone testing. Self-custodial Fiber wallets can also bid concurrently via **External QR** (up to 8 open Hold Invoices per lot + `keysend` return pubkey rebates). The browser that mints an External QR owns that bid: if it wins, only that browser (and the seller) sees the pickup code and can submit delivery details. Verified on a local `fnn v0.10.1` devnet, and on Pudge Testnet from an independent builder-run node on a separate machine (outbid, released, rebated and a settled win, 16 Dec 2026); not yet paid by a third-party wallet. |
 | **Funded bid gate & outbid release** | **Live** | Requires funded bids (`get_invoice === Received`) before leaderboard acceptance; outbid releases run live `cancel_invoice` (`~63–75 ms` observed on hosted testnet; network-dependent). |
 | **Outbid Autopilot & rebates** | **Live (Deterministic)** | Zero-LLM cross-lot rules engine. Seller-configured rebates (`0% / 5% / 15% / Custom + cap`) accrue on outbid and settle over Fiber at hammer strike. |
@@ -259,7 +259,7 @@ To run the local Fiber cluster, install **[CKB `v0.210.0+`](https://github.com/n
 # Terminal 1 — boot local ckb devnet + 4 dual-funded fnn UDT nodes
 npm run fiber:up
 
-# Terminal 2 — build and start the web app at http://127.0.0.1:3000
+# Terminal 2 — build and start the web app at http://127.0.0.1:3000 (if port 3000 is taken: PORT=3100 npm start)
 npm run build && npm start
 ```
 
