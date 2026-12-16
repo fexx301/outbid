@@ -10,6 +10,7 @@ import { AutopilotManager } from "./engine/autopilot.js";
 import { resolveStateFilePath } from "./engine/persistence.js";
 import { RivalAutoBidder } from "./engine/rivalBot.js";
 import { RoomManager } from "./engine/roomSessions.js";
+import { createRateLimiter } from "./rateLimit.js";
 import {
   canSeeWinnerPrivate,
   redactClaimPass,
@@ -343,7 +344,11 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
 
   // --- Multiplayer Room & Presence Endpoints ---
 
-  app.post("/api/room/join", async (req, res) => {
+  // Joining creates a session; minting an External QR also opens a Hold Invoice and can evict the oldest unpaid QR.
+  const joinLimit = createRateLimiter({ limit: 20, windowMs: 60_000 });
+  const externalQrLimit = createRateLimiter({ limit: 6, windowMs: 60_000 });
+
+  app.post("/api/room/join", joinLimit.middleware, async (req, res) => {
     try {
       const { sessionId, nickname, preferredSeat } = req.body ?? {};
       const session = room.join({
@@ -671,7 +676,7 @@ export async function createOutbidApp(rootDir = ROOT_DIR) {
     }
   });
 
-  app.post("/api/lots/:lotId/external-invoice", async (req, res) => {
+  app.post("/api/lots/:lotId/external-invoice", externalQrLimit.middleware, async (req, res) => {
     try {
       const { amountUsd, bidderLabel, rebateTarget } = req.body ?? {};
       const label = typeof bidderLabel === "string" ? bidderLabel : undefined;

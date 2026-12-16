@@ -16,6 +16,7 @@ import { RivalAutoBidder } from "../src/engine/rivalBot.js";
 import { RoomManager } from "../src/engine/roomSessions.js";
 import { redactLot, redactSnapshot } from "../src/engine/redact.js";
 import { SellerReceiptSigner } from "../src/crypto/sellerSigner.js";
+import { createRateLimiter } from "../src/rateLimit.js";
 import {
   loadPersistedState,
   savePersistedStateAtomic,
@@ -790,6 +791,18 @@ describe("Outbid deterministic auction invariants", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("rate-limits per client in a fixed window and resets after it", () => {
+    let t = 0;
+    const limiter = createRateLimiter({ limit: 6, windowMs: 60_000, now: () => t });
+    for (let i = 0; i < 6; i++) assert.equal(limiter.take("1.2.3.4").ok, true);
+    const blocked = limiter.take("1.2.3.4");
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.retryAfterMs, 60_000);
+    assert.equal(limiter.take("5.6.7.8").ok, true);
+    t = 60_000;
+    assert.equal(limiter.take("1.2.3.4").ok, true);
   });
 
   it("completes physical & digital post-hammer fulfillment, verifies manifest hash, and derives accurate show metrics", async () => {
