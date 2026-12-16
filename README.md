@@ -79,7 +79,7 @@ A browser light node (`@nervosnetwork/fiber-js`) with a JoyID passkey is the fir
 
 ## One Budget. Four Auctions.
 
-Over a single auction, fast cancellation is a smooth UX detail. Across a multi-lot live show, **immediately reusable off-chain purchasing power** becomes a new product category.
+Across a multi-lot show, a released bid can be spent again on the next lot straight away.
 
 With **Deterministic Cross-Lot Outbid Autopilot** (zero LLM, pure engine rules), a buyer configures per-lot maximums across an entire show under **one hard spending cap** and a **maximum wins limit**. Whenever they are outbid, Fiber releases their balance and Autopilot redeploys it automatically on the same or upcoming lots.
 
@@ -142,8 +142,8 @@ Outbid separates the consumer room, seller operations, and technical inspection 
 | Capability | Group Chat + DMs | Card Marketplaces (e.g. Whatnot) | L1 On-Chain Escrow | **Outbid on Nervos Fiber** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Funded bid gate** | Unfunded claims | Post-win card charge (can decline) | Escrowed on-chain | **Hold Invoice confirmed (`Received`) before leaderboard** |
-| **Losing bid release** | N/A | Pre-auth holds can stack for days | L1 tx + gas required | **Off-chain `cancel_invoice` (~60–75 ms observed, $0 gas)** |
-| **Multi-lot capital reuse** | Manual | Constrained by stacked holds | Gas per bid/refund | **Same `$25` wallet drove `$78` across 4 lots (`3.12×`)** |
+| **Losing bid release** | N/A | Pre-auth holds can stack for days | L1 tx + gas required | **Off-chain `cancel_invoice`, $0 gas** |
+| **Multi-lot capital reuse** | Manual | Constrained by stacked holds | Gas per bid/refund | **Released balance reusable on the next lot** |
 | **Bidder privacy** | Public chat | Platform database | Public wallet balances on-chain | **Channel balances stay off-chain between peers** |
 | **Stablecoin pricing** | Fiat / transfer | Fiat (~11.5% total fees) | Gas-heavy ERC-20 | **Native UDT channels (xUDT testnet → mainnet USDI/RUSD)** |
 | **Outbid micro-rebates** | Impractical | Not supported | Gas exceeds sub-dollar rebates | **Optional `0% / 5% / 15%` settled over Fiber (`0x0` direct fee)** |
@@ -171,7 +171,7 @@ sequenceDiagram
     S-->>B: new_invoice(payment_hash B)
     B->>S: send_payment (locks $12.00 UDT HTLC)
     S->>S: Confirm get_invoice(B) === Received
-    S->>A: cancel_invoice(A) → InvoiceCancelled (~63ms unlock!)
+    S->>A: cancel_invoice(A) → InvoiceCancelled (Ada's funds released)
     Note over A: $10.00 immediately spendable again + $0.30 rebate accrued
 
     Note over S,B: Hammer Strike (Popcorn clock expires or Seller settles)
@@ -223,8 +223,8 @@ All payment operations in the hosted app use live `fnn v0.10.1` Fiber nodes on C
 | :--- | :---: | :--- |
 | **CKB & Fiber cluster (`fnn v0.10.1`)** | **Live** | 4 real `fnn Fiber v0.10.1` nodes (`seller`, `bidder_a`, `bidder_b`, `bidder_c`) on CKB Pudge Testnet. |
 | **Channel asset (`RUSD` label)** | **Live Testnet xUDT** | Hosted demo uses a **seller-minted CKB Pudge Testnet xUDT test asset** labelled `RUSD` (`scripts/setup-testnet.mjs`). Mainnet `USDI`/`RUSD` would use the same `funding_udt_type_script` / `udt_type_script` path with a different config; mainnet is untested. |
-| **Multiplayer seats & External QR** | **Live Managed Testnet + Self-Custodial QR** | Quick-join Seats 1–3 map to dedicated managed testnet `fnn` nodes (`$25` / `$15` dual-funded channels) for instant multi-phone testing. Self-custodial Fiber wallets can also bid concurrently via **External QR** (up to 8 open Hold Invoices per lot + `keysend` return pubkey rebates). The browser that mints an External QR owns that bid: if it wins, only that browser (and the seller) sees the pickup code and can submit delivery details. Verified on a local `fnn v0.10.1` devnet, and on Pudge Testnet from an independent builder-run node on a separate machine (outbid, released, rebated and a settled win, 16 Dec 2026); not yet paid by a third-party wallet. |
-| **Funded bid gate & outbid release** | **Live** | Requires funded bids (`get_invoice === Received`) before leaderboard acceptance; outbid releases run live `cancel_invoice` (`~63–75 ms` observed on hosted testnet; network-dependent). |
+| **Multiplayer seats & External QR** | **Live Managed Testnet + Self-Custodial QR** | Seats 1–3 are managed testnet `fnn` nodes (`$25` / `$15` dual-funded channels). Buyers' own Fiber nodes bid via **External QR**: verified on devnet and on Pudge from a builder-run node on a separate machine; not yet by a third-party wallet. See [How a Real Buyer Joins](#how-a-real-buyer-joins). |
+| **Funded bid gate & outbid release** | **Live** | Requires funded bids (`get_invoice === Received`) before leaderboard acceptance; outbid releases run live `cancel_invoice`. |
 | **Outbid Autopilot & rebates** | **Live (Deterministic)** | Zero-LLM cross-lot rules engine. Seller-configured rebates (`0% / 5% / 15% / Custom + cap`) accrue on outbid and settle over Fiber at hammer strike. |
 | **Receipt verification & fulfillment** | **Live** | Local verification of `SHA-256(preimage)`, `SHA-256(manifest)`, and `ECDSA-P256` seller signature in browser WebCrypto + downloadable `.json` receipts; physical shipping / one-time pickup QR (`OB-...`) and instant SVG digital pass delivery persisted to `/data/state.json`. |
 | **Adversarial refusal suite** | **3 Live RPC + 1 Local Guard** | 3 probes execute directly against live `fnn` nodes (`Invoice is still open`, `Hash mismatch`, parallel `Promise.all` race `InvoiceCancelled`). The 4th check (`INCREMENT_BELOW_REBATE_FLOOR`) is a local pre-invoice arithmetic guard verifying sub-minimum rejection and single-party self-outbid loss (does not claim to eliminate all multi-party collusion). |
