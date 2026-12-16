@@ -51,6 +51,32 @@ Independent collectible sellers running live flash auctions in Telegram, Discord
 
 ---
 
+## How a Real Buyer Joins
+
+The three quick-join seats in the hosted demo are **managed testnet nodes** we run so judges can try multiplayer bidding on three phones without installing anything. A real buyer does not use them. There are two paths.
+
+### Today — bring your own Fiber wallet (External QR)
+
+1. Open **Fiber Inspector** (`?view=inspector`) → **Concurrent External Fiber Wallet QR**. Add a label and, optionally, a rebate target: a node pubkey (`02…`/`03…`, paid by `keysend`) or a `fibt…` invoice.
+2. Tap **Mint Concurrent Hold Invoice**. Outbid mints a live Hold Invoice for the current minimum bid and shows it as a QR.
+3. Pay it from your own `fnn` node. Your wallet needs a channel that can route the auction's UDT to the seller's node.
+4. The bid counts only once Fiber reports the invoice `Received`. Your funds stay locked as an HTLC in **your own channel**, never in an Outbid account. If you are outbid, the seller node calls `cancel_invoice` and the HTLC returns to you. If you win, the hammer settles it, and an outbid rebate goes to your rebate target.
+5. The browser that minted the QR owns the bid. If it wins, only that browser (and the seller) sees the pickup code and can submit delivery details.
+
+A lot can hold up to **8 open External QRs** at once; past that, the oldest unpaid one is cancelled. **Honest status:** this path is verified on a local `fnn v0.10.1` devnet with an unseated node paying the QR. It has not yet been paid by a third-party wallet on Pudge Testnet.
+
+### Who funds the channels
+
+| Side | Hosted demo | Production plan ([docs/ECONOMICS.md](docs/ECONOMICS.md)) |
+|---|---|---|
+| **Buyer** | Each managed seat has a dual-funded `$25` channel to the seller. | The buyer funds **one** channel to an Outbid/ecosystem LSP once and reuses it across every seller and show. No channel per seller. |
+| **Seller** | The seller pre-funds `$15` on each seat channel. This is the outbound side that pays rebates. | The LSP opens one inbound UDT channel to the seller (JIT liquidity, backed by settlement volume or a refundable deposit). |
+| **On-chain cost** | One CKB L1 open per channel. | Open and cooperative close are each `< $0.005` per transaction, amortised over many shows. Each UDT channel locks ~99–142 CKB of cell capacity, refunded on cooperative close. |
+
+### Planned — no `fnn` node needed
+
+A browser light node (`@nervosnetwork/fiber-js`) with a JoyID passkey is the first step: a buyer funds once with USDI/RUSD, with no seed phrase. For audiences who have never heard of CKB, the next step is an embedded wallet with a fiat on-ramp, shown simply as an "Outbid Show Balance". Neither is built yet; see **Live vs. Planned Capabilities** below.
+
 ## One Budget. Four Auctions.
 
 Over a single auction, fast cancellation is a smooth UX detail. Across a multi-lot live show, **immediately reusable off-chain purchasing power** becomes a new product category.
@@ -214,7 +240,7 @@ All payment operations in the hosted app use live `fnn v0.10.1` Fiber nodes on C
 ```bash
 npm install
 
-# 1. Run deterministic unit, Autopilot, ECDSA & reconciliation test suite (16/16 tests)
+# 1. Run deterministic unit, Autopilot, ECDSA & reconciliation test suite (20/20 tests)
 npm run test:unit
 
 # 2. Independently recalculate & verify the archived 4-lot Pudge Testnet run (25/25 checks)
@@ -239,7 +265,7 @@ npm run build && npm start
 
 #### Workflow B — Run the Self-Contained Live RPC Integration Suite (standalone)
 ```bash
-# Stop any running fiber:up session first; this script creates and tears down its own devnet
+# Stop any running fiber:up session first; this script creates and tears down its own devnet (2 live tests)
 npm run test:live
 ```
 
